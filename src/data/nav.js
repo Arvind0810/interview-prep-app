@@ -2,7 +2,7 @@ import {
   LayoutDashboard, KanbanSquare, CalendarCheck, Mic, PhoneCall, Code2, Network, Users, HandCoins,
   Timer, ListChecks, Library, Layers, Puzzle, Building2, GraduationCap, Boxes, MessagesSquare,
   Route, Cpu, Server, FileCode2, Globe, Flame, Database, Zap, Container, Workflow, Atom, Landmark,
-  Binary, TrendingUp,
+  Binary, TrendingUp, Dumbbell,
 } from "lucide-react";
 
 // Lessons = the Study Library. Order here is the course order (prev/next navigation).
@@ -44,6 +44,7 @@ export const NAV = [
     { href: "/offer", label: "Offer & Negotiation", icon: HandCoins, step: 5 },
   ]},
   { group: "Practice", items: [
+    { href: "/practice", label: "Practice Lab", icon: Dumbbell },
     { href: "/mock", label: "Mock Interview", icon: Timer },
     { href: "/quiz", label: "Skill Tests", icon: ListChecks },
     { href: "/qbank", label: "Question Bank", icon: Layers },
@@ -68,11 +69,14 @@ export const ALL_PAGES = NAV.flatMap((g) => g.items.map((it) => ({ ...it, group:
   // sysdesign appears under both "By Round" and "Learn"; keep the first.
   .filter((it, i, arr) => arr.findIndex((x) => x.href === it.href) === i);
 
-export const pageFor = (pathname) => ALL_PAGES.find((p) => p.href === pathname);
+// Exact match first; nested routes (e.g. /practice/go/maps) fall back to their parent page.
+export const pageFor = (pathname) =>
+  ALL_PAGES.find((p) => p.href === pathname) ??
+  ALL_PAGES.find((p) => p.href !== "/" && pathname.startsWith(`${p.href}/`));
 export const lessonIndex = (pathname) => LESSONS.findIndex((l) => l.href === pathname);
 
 // Pages that are apps, not documents: no table of contents or reading progress.
-export const APP_PAGES = new Set(["/", "/learn", "/qbank", "/quiz", "/mock", "/pipeline", "/leetcode"]);
+export const APP_PAGES = new Set(["/", "/learn", "/qbank", "/quiz", "/mock", "/pipeline", "/leetcode", "/practice"]);
 
 // Mobile bottom tabs.
 export const MOBILE_TABS = [

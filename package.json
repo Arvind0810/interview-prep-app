@@ -8,7 +8,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "db:migrate": "node scripts/migrate.mjs"
+    "db:migrate": "node scripts/migrate.mjs",
+    "practice:verify": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/verify-practice.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1172.0",

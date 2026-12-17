@@ -15,6 +15,8 @@ export const KEYS = {
   lessonsDone: "iprep_lessonsDone",
   lastLesson: "iprep_lastLesson",
   flashcards: "iprep_flashcards",
+  practiceSolved: "iprep_practiceSolved",
+  practiceLast: "iprep_practiceLast",
   theme: "iprep_theme",
   sidebarCollapsed: "iprep_sidebarCollapsed",
 };
