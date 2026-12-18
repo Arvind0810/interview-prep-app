@@ -127,7 +127,8 @@ export function PageHeader({ eyebrow, title, description, actions }) {
 
 export function Tabs({ tabs, value, onChange }) {
   return (
-    <div className="inline-flex rounded-xl border border-border bg-panel2 p-1" role="tablist">
+    // max-w-full + overflow-x-auto: a long row of tabs scrolls inside its own box instead of widening the page on phones.
+    <div className="inline-flex max-w-full overflow-x-auto rounded-xl border border-border bg-panel2 p-1" role="tablist">
       {tabs.map(({ id, label, icon: Icon }) => (
         <button
           key={id}
@@ -136,7 +137,7 @@ export function Tabs({ tabs, value, onChange }) {
           aria-selected={value === id}
           onClick={() => onChange(id)}
           className={cx(
-            "inline-flex items-center gap-2 rounded-lg px-4 py-1.5 text-sm font-semibold transition-colors",
+            "inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-4 py-1.5 text-sm font-semibold transition-colors",
             value === id ? "bg-panel text-fg shadow-card" : "text-muted hover:text-fg"
           )}
         >

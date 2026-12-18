@@ -82,6 +82,6 @@ export const APP_PAGES = new Set(["/", "/learn", "/qbank", "/quiz", "/mock", "/p
 export const MOBILE_TABS = [
   { href: "/", label: "Home", icon: LayoutDashboard },
   { href: "/learn", label: "Learn", icon: Library },
-  { href: "/qbank", label: "Practice", icon: Layers },
+  { href: "/practice", label: "Practice", icon: Dumbbell },
   { href: "/pipeline", label: "Pipeline", icon: KanbanSquare },
 ];

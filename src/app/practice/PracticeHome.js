@@ -2,17 +2,12 @@
 import Link from "next/link";
 import { useState } from "react";
 import { CheckCircle2, CircleDashed, Clock, PlayCircle, Target, Terminal, Trophy } from "lucide-react";
-import { challengeKey } from "@/data/practice/keys";
 import { Badge, Button, PageHeader, Panel, ProgressBar, ProgressRing, StatTile, Tabs } from "@/components/ui";
 import { trackIcon } from "@/components/practice/trackIcons";
 import { usePracticeProgress } from "@/components/practice/usePracticeProgress";
+import { lessonStats } from "@/components/practice/progress";
 
 const lessonHref = (trackId, lessonId) => `/practice/${trackId}/${lessonId}`;
-
-function lessonStats(trackId, lesson, solved) {
-  const done = lesson.challengeIds.filter((id) => solved.has(challengeKey(trackId, lesson.id, id))).length;
-  return { done, total: lesson.challengeIds.length };
-}
 
 function ContinueCard({ track, lessons, solved, last }) {
   const isDone = (l) => { const s = lessonStats(track.id, l, solved); return s.total > 0 && s.done === s.total; };
@@ -133,7 +128,8 @@ export default function PracticeHome({ outline, initialTrack }) {
 
       <ContinueCard track={track} lessons={lessons} solved={solved} last={last} />
 
-      <div className="mt-6 grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
+      {/* minmax(0, 1fr) at every size: a plain grid column grows to the longest unwrapped (truncated) summary and widens the page on phones */}
+      <div className="mt-6 grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="space-y-4">
           {track.levels.map((level, i) => (
             <LevelCard key={level.id} track={track} level={level} index={i} solved={solved} last={last} />
