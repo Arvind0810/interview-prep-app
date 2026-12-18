@@ -4,7 +4,7 @@
 //
 // Schema
 // track   { id, label, tagline, description, icon, runtime, levels: level[] }
-// runtime { lang: "go" | "sql" | "redis" | "javascript" | "typescript", file, testFile?, setupFile?, checkFile?, loadCommand?, exampleHint,
+// runtime { lang: "go" | "sql" | "redis" | "javascript" | "typescript" | "mongodb", file, testFile?, setupFile?, checkFile?, loadCommand?, exampleHint,
 //           run: { [check]: command }, setup } — how the learner runs code for this track; the UI shows it,
 //           the verifier mirrors it.
 // level   { id, title, summary, lessons: lesson[] }
@@ -22,8 +22,8 @@
 //                       JavaScript: | "test" (`node --test` must pass; tests in main.test.js)
 //                       TypeScript: every solution must pass `tsc --noEmit` first; then "output" (node main.ts stdout),
 //                         "test" (node --test on main.test.ts) or | "types" (tsc alone; `@ts-expect-error` lines prove a type rejects bad input)
-//                       SQL / Redis: | "verify" (run the solution, then `verify`; the verify output must equal `expected`)
-//   verify?,          — SQL / Redis: the check commands for check "verify"
+//                       SQL / Redis / MongoDB: | "verify" (run the solution, then `verify`; the verify output must equal `expected`)
+//   verify?,          — SQL / Redis / MongoDB: the check commands for check "verify"
 //   starterErrors?,   — TypeScript: TS codes (e.g. ["TS2322"]) the starter must fail tsc with
 //   compilerOptions?, — TypeScript: tsconfig compilerOptions overrides for this challenge (also allowed on a lesson / its example)
 //   verifyAfterMs?,   — Redis: wait this long (max 3000) between the solution and `verify` (expiry checks)
@@ -42,8 +42,9 @@ import sqlTrack from "./sql/index.js";
 import redisTrack from "./redis/index.js";
 import javascriptTrack from "./javascript/index.js";
 import typescriptTrack from "./typescript/index.js";
+import mongodbTrack from "./mongodb/index.js";
 
-export const TRACKS = [goTrack, dsaTrack, sqlTrack, redisTrack, javascriptTrack, typescriptTrack];
+export const TRACKS = [goTrack, dsaTrack, sqlTrack, redisTrack, javascriptTrack, typescriptTrack, mongodbTrack];
 
 export const findTrack = (trackId) => TRACKS.find((t) => t.id === trackId);
 

@@ -20,10 +20,16 @@
 // with `redis-cli --no-raw`, exactly as learners run it. Needs Docker; the container is started on a
 // random 127.0.0.1 port, never touches any other container, and is removed on exit.
 //
+// MongoDB track (mongodb): each lesson's `setup` (which must start with db.dropDatabase()) and every example,
+// starter and solution run as separate `mongosh --quiet <db> --file` sessions, exactly as learners run them,
+// against a numbered database of a throwaway single-node replica set (mongo:7.0, so transactions work).
+// Solutions must print `expected` (check "output"), or leave the data so that `verify` prints it (check "verify");
+// starters must run cleanly and must NOT already print it. Needs Docker; nothing else is touched.
+//
 // Usage: npm run practice:verify                                 — every track
 //        npm run practice:verify -- src/data/practice/sql/level2.js — just those level files
-// Needs the Go toolchain; for SQL a local PostgreSQL reachable by psql (PG* env vars respected); for Redis Docker.
-// It only ever creates and drops databases named practice_verify_* and one redis container of its own.
+// Needs the Go toolchain; for SQL a local PostgreSQL reachable by psql (PG* env vars respected); for Redis and MongoDB Docker.
+// It only ever creates and drops databases named practice_verify_* and one redis and one mongo container of its own.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -42,6 +48,7 @@ const SQL_TRACKS = new Set(["sql"]);
 const REDIS_TRACKS = new Set(["redis"]);
 const JS_TRACKS = new Set(["javascript"]);
 const TS_TRACKS = new Set(["typescript"]);
+const MONGO_TRACKS = new Set(["mongodb"]);
 const TSC_TIMEOUT_MS = 180_000;
 const TSC_BIN = path.join(ROOT, "node_modules", ".bin", "tsc");
 const TS_TYPE_ROOTS = path.join(ROOT, "node_modules", "@types");
@@ -57,6 +64,7 @@ const CHECKS = {
   ts: new Set(["output", "test", "types"]),
   sql: new Set(["output", "verify"]),
   redis: new Set(["output", "verify"]),
+  mongo: new Set(["output", "verify"]),
 };
 const DB_PREFIX = "practice_verify_";
 // Same flags the lessons tell learners to use: ignore ~/.psqlrc, no command tags, stop on error.
@@ -87,9 +95,10 @@ async function loadLevels(args) {
 const langOf = (trackId) =>
   SQL_TRACKS.has(trackId) ? "sql"
     : REDIS_TRACKS.has(trackId) ? "redis"
-      : JS_TRACKS.has(trackId) ? "js"
-        : TS_TRACKS.has(trackId) ? "ts"
-          : "go";
+      : MONGO_TRACKS.has(trackId) ? "mongo"
+        : JS_TRACKS.has(trackId) ? "js"
+          : TS_TRACKS.has(trackId) ? "ts"
+            : "go";
 
 function schemaErrors({ source, trackId, level }) {
   const lang = langOf(trackId);
@@ -103,7 +112,12 @@ function schemaErrors({ source, trackId, level }) {
     if (lessonIds.has(lesson.id)) errors.push(`${at}: duplicate lesson id`);
     lessonIds.add(lesson.id);
     for (const field of ["title", "summary"]) if (!lesson[field]) errors.push(`${at}: missing ${field}`);
-    if ((lang === "sql" || lang === "redis") && !lesson.setup) errors.push(`${at}: ${lang} lessons need setup`);
+    if ((lang === "sql" || lang === "redis" || lang === "mongo") && !lesson.setup) errors.push(`${at}: ${lang} lessons need setup`);
+    if (lang === "mongo") errors.push(...mongoSetupErrors(at, lesson));
+    if (lang === "mongo") for (const [where2, code] of mongoCodeOf(lesson)) {
+      const bad = bannedMongo(code, where2 === "setup");
+      if (bad) errors.push(`${at} › ${where2}: ${bad}`);
+    }
     if (lang === "redis" && lesson.setup && !/^\s*FLUSHDB\b/i.test(lesson.setup)) errors.push(`${at}: redis setup must start with FLUSHDB`);
     if (lang === "redis") for (const [where2, code] of redisCodeOf(lesson)) {
       const bad = bannedRedis(code);
@@ -500,6 +514,122 @@ function redisJobs(source, level) {
   });
 }
 
+// ---------- MongoDB ----------
+
+const MONGO_IMAGE = "mongo:7.0";
+const MONGO_DB_PREFIX = "practice_verify_";
+// Anything that would leave the lesson's database, change the shared server, or hang the run.
+const MONGO_BANNED = /\b(getSiblingDB|getDB|adminCommand|shutdownServer|setParameter|currentOp|killOp|fsync|createUser|dropUser|connect|require|load)\s*\(|\bnew\s+Mongo\b|^\s*use\s+\w|\b(rs|sh)\.\w|\bprocess\.|\binto\s*:\s*\{\s*db\b/m;
+let mongoServer = null;
+let mongoStarting = null;
+let mongoDbSequence = 0;
+
+function mongoCodeOf(lesson) {
+  const named = [["setup", lesson.setup], ["example", lesson.example?.code]];
+  for (const ch of lesson.challenges ?? []) {
+    named.push([`${ch.id} starter`, ch.starter], [`${ch.id} solution`, ch.solution], [`${ch.id} verify`, ch.verify]);
+  }
+  return named.filter(([, code]) => code);
+}
+
+// Setup runs in its own session before every answer, so it must reset the database and declare nothing.
+function mongoSetupErrors(at, lesson) {
+  if (!lesson.setup) return [];
+  const errors = [];
+  if (!/^\s*db\.dropDatabase\(\)/.test(lesson.setup)) errors.push(`${at}: mongodb setup must start with db.dropDatabase()`);
+  if (/^\s*(const|let|var|function|class)\b/m.test(lesson.setup)) errors.push(`${at}: mongodb setup must not declare variables or functions`);
+  return errors;
+}
+
+function bannedMongo(code, isSetup) {
+  const banned = MONGO_BANNED.exec(code);
+  if (banned) return `not allowed in runnable code: ${banned[0].trim().slice(0, 50)}`;
+  if (!isSetup && /\bdropDatabase\b/.test(code)) return "dropDatabase is only allowed as the first line of a lesson's setup";
+  return null;
+}
+
+async function startMongo() {
+  const { stdout } = await exec("docker", ["run", "-d", "--rm", "--label", "practice-verify=1", MONGO_IMAGE, "--replSet", "rs0"]);
+  const id = stdout.trim();
+  const probe = "try { print(rs.status().myState) } catch (e) { rs.initiate(); print(0) }";
+  for (let i = 0; i < 120; i++) {
+    try {
+      const { stdout: state } = await exec("docker", ["exec", id, "mongosh", "--quiet", "--eval", probe]);
+      if (state.trim() === "1") return { id };
+    } catch { /* not accepting connections yet */ }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  await exec("docker", ["stop", "-t", "1", id]).catch(() => {});
+  throw new Error("mongo container did not become a primary");
+}
+
+// Concurrent lessons all ask for the server at once: they must share one start, not race to make several.
+const getMongo = () => {
+  mongoStarting ??= startMongo().then((server) => (mongoServer = server));
+  return mongoStarting;
+};
+
+async function stopMongo() {
+  const server = mongoServer ?? (await mongoStarting?.catch(() => null));
+  mongoServer = null;
+  mongoStarting = null;
+  if (server) await exec("docker", ["stop", "-t", "1", server.id]).catch(() => {});
+}
+
+// Feeds `input` to `mongosh --quiet <db> --file`, the way learners run a file. Rejects if the script throws.
+function mongoRun(db, input) {
+  const call = exec("docker", ["exec", "-i", mongoServer.id, "mongosh", "--quiet", db, "--file", "/dev/stdin"], { timeout: RUN_TIMEOUT_MS });
+  call.child.stdin.end(input.endsWith("\n") ? input : `${input}\n`);
+  return call;
+}
+
+// check "output": the answer's stdout is `expected`. check "verify": run the answer, then `verify`, whose stdout is `expected`.
+async function mongoSolutionError(db, lesson, code, { expected, verify }) {
+  try {
+    await mongoRun(db, lesson.setup);
+    const { stdout } = await mongoRun(db, code);
+    if (expected == null) return null;
+    const got = verify ? (await mongoRun(db, verify)).stdout : stdout;
+    return normalise(got) === normalise(expected) ? null : outputDiff(expected, got);
+  } catch (err) {
+    return errorText(err);
+  }
+}
+
+// A starter must run without throwing and must not already do what the challenge asks.
+async function mongoStarterError(db, lesson, ch) {
+  try {
+    await mongoRun(db, lesson.setup);
+    const { stdout } = await mongoRun(db, ch.starter);
+    const got = ch.check === "verify" ? (await mongoRun(db, ch.verify)).stdout : stdout;
+    return normalise(got) === normalise(ch.expected) ? "starter already produces the expected output" : null;
+  } catch (err) {
+    return `starter does not run cleanly:\n${errorText(err)}`;
+  }
+}
+
+function mongoJobs(source, level) {
+  return level.lessons.map((lesson) => async () => {
+    const at = `${source} › ${lesson.id}`;
+    await getMongo();
+    const db = `${MONGO_DB_PREFIX}${mongoDbSequence++}`;
+    try {
+      const ex = lesson.example;
+      const exampleLabel = `${at} › example`;
+      const checks = [[exampleLabel, retryOnce(exampleLabel, () => mongoSolutionError(db, lesson, ex.code, { expected: ex.output }))]];
+      for (const ch of lesson.challenges) {
+        const verify = ch.check === "verify" ? ch.verify : null;
+        const solutionLabel = `${at} › ${ch.id} › solution`;
+        checks.push([`${at} › ${ch.id} › starter`, () => mongoStarterError(db, lesson, ch)]);
+        checks.push([solutionLabel, retryOnce(solutionLabel, () => mongoSolutionError(db, lesson, ch.solution, { expected: ch.expected, verify }))]);
+      }
+      return { count: checks.length, failures: await runSequentially(checks) };
+    } finally {
+      await mongoRun(db, "db.dropDatabase()").catch(() => {});
+    }
+  });
+}
+
 // ---------- runner ----------
 
 async function pool(jobs, size) {
@@ -529,12 +659,12 @@ if (schema.length) {
   process.exit(1);
 }
 
-const jobMakers = { sql: sqlJobs, redis: redisJobs, js: jsJobs, ts: tsJobs, go: goJobs };
+const jobMakers = { sql: sqlJobs, redis: redisJobs, mongo: mongoJobs, js: jsJobs, ts: tsJobs, go: goJobs };
 const jobs = levels.flatMap(({ source, trackId, level }) => jobMakers[langOf(trackId)](source, level));
 console.log(`Verifying ${jobs.length} lessons…`);
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, async () => {
-    await stopRedis();
+    await Promise.all([stopRedis(), stopMongo()]);
     process.exit(130);
   });
 }
@@ -543,7 +673,7 @@ let result;
 try {
   result = await pool(jobs, Math.max(2, availableParallelism() - 1));
 } finally {
-  await stopRedis();
+  await Promise.all([stopRedis(), stopMongo()]);
 }
 const { failures, checked } = result;
 for (const f of failures) console.error(`\n✗ ${f.label}\n${f.error.replace(/^/gm, "    ")}`);
