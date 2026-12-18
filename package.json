@@ -34,10 +34,12 @@
     "server-only": "^0.0.1"
   },
   "devDependencies": {
+    "@types/node": "^24.19.5",
     "autoprefixer": "10.4.19",
     "eslint": "^9.39.5",
     "eslint-config-next": "^16.4.6",
     "postcss": "8.4.39",
-    "tailwindcss": "3.4.6"
+    "tailwindcss": "3.4.6",
+    "typescript": "~6.0.3"
   }
 }

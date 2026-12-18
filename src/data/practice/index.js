@@ -4,7 +4,7 @@
 //
 // Schema
 // track   { id, label, tagline, description, icon, runtime, levels: level[] }
-// runtime { lang: "go" | "sql" | "redis" | "javascript", file, testFile?, setupFile?, checkFile?, loadCommand?, exampleHint,
+// runtime { lang: "go" | "sql" | "redis" | "javascript" | "typescript", file, testFile?, setupFile?, checkFile?, loadCommand?, exampleHint,
 //           run: { [check]: command }, setup } — how the learner runs code for this track; the UI shows it,
 //           the verifier mirrors it.
 // level   { id, title, summary, lessons: lesson[] }
@@ -20,8 +20,12 @@
 //   check?,           — "output" (default: run it, stdout must equal `expected`)
 //                       Go: | "test" (`go test ./...` must pass) | "vet" (compiles; for servers / non-deterministic programs)
 //                       JavaScript: | "test" (`node --test` must pass; tests in main.test.js)
+//                       TypeScript: every solution must pass `tsc --noEmit` first; then "output" (node main.ts stdout),
+//                         "test" (node --test on main.test.ts) or | "types" (tsc alone; `@ts-expect-error` lines prove a type rejects bad input)
 //                       SQL / Redis: | "verify" (run the solution, then `verify`; the verify output must equal `expected`)
 //   verify?,          — SQL / Redis: the check commands for check "verify"
+//   starterErrors?,   — TypeScript: TS codes (e.g. ["TS2322"]) the starter must fail tsc with
+//   compilerOptions?, — TypeScript: tsconfig compilerOptions overrides for this challenge (also allowed on a lesson / its example)
 //   verifyAfterMs?,   — Redis: wait this long (max 3000) between the solution and `verify` (expiry checks)
 //   allowError?,      — Redis: the solution may print "(error)" (teaching an error reply)
 //   expected?,        — stdout for check "output", or of the verify query for check "verify"
@@ -37,8 +41,9 @@ import dsaTrack from "./dsa/index.js";
 import sqlTrack from "./sql/index.js";
 import redisTrack from "./redis/index.js";
 import javascriptTrack from "./javascript/index.js";
+import typescriptTrack from "./typescript/index.js";
 
-export const TRACKS = [goTrack, dsaTrack, sqlTrack, redisTrack, javascriptTrack];
+export const TRACKS = [goTrack, dsaTrack, sqlTrack, redisTrack, javascriptTrack, typescriptTrack];
 
 export const findTrack = (trackId) => TRACKS.find((t) => t.id === trackId);
 

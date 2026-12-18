@@ -10,6 +10,11 @@
 // local `node`: the example runs (stdout must match `output`), every starter must parse (`node --check`)
 // and must NOT already pass its check, and every solution must pass (stdout match, or `node --test`).
 //
+// TypeScript track (typescript): each lesson runs in a temp folder with a strict tsconfig and the repo's own
+// `tsc` and @types/node. Every solution must type-check (`tsc --noEmit`) and then pass its check: "output"
+// (`node main.ts` stdout matches), "test" (`node --test` on main.test.ts), or "types" (type-check only).
+// A starter must not already pass; "types" starters must fail tsc, and `starterErrors` (TS codes) must appear.
+//
 // Redis track (redis): each lesson's `setup` (which must start with FLUSHDB) is loaded into a numbered
 // database of a throwaway redis:7-alpine container, then every example, starter and solution runs there
 // with `redis-cli --no-raw`, exactly as learners run it. Needs Docker; the container is started on a
@@ -35,10 +40,20 @@ const ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const SQL_TRACKS = new Set(["sql"]);
 const REDIS_TRACKS = new Set(["redis"]);
 const JS_TRACKS = new Set(["javascript"]);
+const TS_TRACKS = new Set(["typescript"]);
+const TSC_TIMEOUT_MS = 60_000;
+const TSC_BIN = path.join(ROOT, "node_modules", ".bin", "tsc");
+const TS_TYPE_ROOTS = path.join(ROOT, "node_modules", "@types");
+// The same tsconfig the lesson setup box tells learners to create (plus typeRoots for the temp folder).
+const TS_BASE_OPTIONS = {
+  target: "ES2023", module: "NodeNext", moduleResolution: "NodeNext", strict: true, noEmit: true,
+  skipLibCheck: true, allowImportingTsExtensions: true, types: ["node"],
+};
 const JS_TIMEOUT_MS = 30_000;
 const CHECKS = {
   go: new Set(["output", "test", "vet"]),
   js: new Set(["output", "test"]),
+  ts: new Set(["output", "test", "types"]),
   sql: new Set(["output", "verify"]),
   redis: new Set(["output", "verify"]),
 };
@@ -66,7 +81,11 @@ async function loadLevels(args) {
 }
 
 const langOf = (trackId) =>
-  SQL_TRACKS.has(trackId) ? "sql" : REDIS_TRACKS.has(trackId) ? "redis" : JS_TRACKS.has(trackId) ? "js" : "go";
+  SQL_TRACKS.has(trackId) ? "sql"
+    : REDIS_TRACKS.has(trackId) ? "redis"
+      : JS_TRACKS.has(trackId) ? "js"
+        : TS_TRACKS.has(trackId) ? "ts"
+          : "go";
 
 function schemaErrors({ source, trackId, level }) {
   const lang = langOf(trackId);
@@ -106,6 +125,17 @@ function schemaErrors({ source, trackId, level }) {
   }
   return errors;
 }
+
+// SQL plan checks can lose a race under heavy parallel load (e.g. the visibility map is not yet set, so an
+// Index Only Scan plans as a Bitmap Heap Scan). A real bug fails every time, so retry once and report it.
+const flakyRetries = [];
+const retryOnce = (label, run) => async () => {
+  const first = await run();
+  if (!first) return null;
+  const second = await run();
+  if (!second) flakyRetries.push(label);
+  return second;
+};
 
 // Checks inside a lesson run one after another; lessons run in parallel (see pool).
 async function runSequentially(checks) {
@@ -213,6 +243,83 @@ function jsJobs(source, level) {
   });
 }
 
+// ---------- TypeScript ----------
+
+// Runs `tsc --noEmit` and/or node in one temp folder. `options` overrides tsconfig compilerOptions.
+// Returns { tsc: { ok, codes, text }, node?: { ok, stdout, stderr } }; never throws.
+async function tsRun(files, { options = {}, node = null } = {}) {
+  const dir = await mkdtemp(path.join(tmpdir(), "practice-ts-"));
+  try {
+    await writeFile(path.join(dir, "package.json"), JS_PACKAGE);
+    const compilerOptions = { ...TS_BASE_OPTIONS, typeRoots: [TS_TYPE_ROOTS], ...options };
+    await writeFile(path.join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions, include: ["*.ts"] }));
+    for (const [name, body] of Object.entries(files)) if (body) await writeFile(path.join(dir, name), body);
+    const env = { ...process.env, NODE_OPTIONS: "", NO_COLOR: "1" };
+    const result = {};
+    try {
+      await exec(TSC_BIN, ["-p", "tsconfig.json", "--pretty", "false"], { cwd: dir, timeout: TSC_TIMEOUT_MS, env });
+      result.tsc = { ok: true, codes: [], text: "" };
+    } catch (err) {
+      const text = `${err.stdout ?? ""}${err.stderr ?? ""}`.trim();
+      result.tsc = { ok: false, codes: [...text.matchAll(/error (TS\d+)/g)].map((m) => m[1]), text: text || err.message };
+    }
+    if (node) {
+      try {
+        const { stdout, stderr } = await exec("node", node, { cwd: dir, timeout: JS_TIMEOUT_MS, env });
+        result.node = { ok: true, stdout, stderr };
+      } catch (err) {
+        result.node = { ok: false, stdout: err.stdout ?? "", stderr: err.stderr || err.message || String(err) };
+      }
+    }
+    return result;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const tsText = (text) => text.split("\n").slice(0, 15).join("\n");
+const isSyntaxCode = (code) => Number(code.slice(2)) < 2000;
+
+// Solutions (and examples) must type-check, then pass their check.
+async function tsSolutionError(files, check, expected, options) {
+  const nodeArgs = check === "types" ? null : check === "test" ? ["--test"] : ["main.ts"];
+  const run = await tsRun(files, { options, node: nodeArgs });
+  if (!run.tsc.ok) return `tsc failed:\n${tsText(run.tsc.text)}`;
+  if (!run.node) return null;
+  if (!run.node.ok) return errorText({ stderr: run.node.stderr, stdout: run.node.stdout });
+  if (check === "test" || check === "run") return null;
+  return normalise(run.node.stdout) === normalise(expected) ? null : outputDiff(expected, run.node.stdout);
+}
+
+// A starter must be valid syntax and must not already pass; "types" starters must fail tsc.
+async function tsStarterError(ch, options) {
+  const check = ch.check ?? "output";
+  const files = { "main.ts": ch.starter, "main.test.ts": ch.tests };
+  const run = await tsRun(files, { options, node: check === "types" ? null : check === "test" && ch.tests ? ["--test"] : check === "test" ? null : ["main.ts"] });
+  const syntax = run.tsc.codes.filter(isSyntaxCode);
+  if (syntax.length) return `starter has a syntax error (${syntax.join(", ")}):\n${tsText(run.tsc.text)}`;
+  const missing = (ch.starterErrors ?? []).filter((code) => !run.tsc.codes.includes(code));
+  if (missing.length) return `starter should fail tsc with ${missing.join(", ")}, got: ${run.tsc.codes.join(", ") || "no errors"}`;
+  if (check === "types") return run.tsc.ok ? "starter already type-checks" : null;
+  if (!run.tsc.ok) return null; // a type error is a failing starter
+  if (check === "output") return run.node?.ok && normalise(run.node.stdout) === normalise(ch.expected) ? "starter already prints the expected output" : null;
+  return ch.tests && run.node?.ok ? "starter already passes its tests" : null;
+}
+
+function tsJobs(source, level) {
+  return level.lessons.map((lesson) => async () => {
+    const at = `${source} › ${lesson.id}`;
+    const ex = lesson.example;
+    const checks = [[`${at} › example`, () => tsSolutionError({ "main.ts": ex.code }, ex.check ?? (ex.output != null ? "output" : "types"), ex.output, ex.compilerOptions ?? lesson.compilerOptions)]];
+    for (const ch of lesson.challenges) {
+      const options = ch.compilerOptions ?? lesson.compilerOptions;
+      checks.push([`${at} › ${ch.id} › starter`, () => tsStarterError(ch, options)]);
+      checks.push([`${at} › ${ch.id} › solution`, () => tsSolutionError({ "main.ts": ch.solution, "main.test.ts": ch.tests ?? ch.solutionTest }, ch.check ?? "output", ch.expected, options)]);
+    }
+    return { count: checks.length, failures: await runSequentially(checks) };
+  });
+}
+
 // ---------- SQL ----------
 
 const psql = (db, args) => exec("psql", [...PSQL_FLAGS, "-d", db, ...args], { timeout: RUN_TIMEOUT_MS });
@@ -268,11 +375,13 @@ function sqlJobs(source, level) {
     }
     try {
       const ex = lesson.example;
-      const checks = [[`${at} › example`, () => sqlCheck(template, ex.code, { expected: ex.output })]];
+      const exampleLabel = `${at} › example`;
+      const checks = [[exampleLabel, retryOnce(exampleLabel, () => sqlCheck(template, ex.code, { expected: ex.output }))]];
       for (const ch of lesson.challenges) {
         const verify = (ch.check ?? "output") === "verify" ? ch.verify : null;
+        const solutionLabel = `${at} › ${ch.id} › solution`;
         checks.push([`${at} › ${ch.id} › starter`, () => sqlCheck(template, ch.starter)]);
-        checks.push([`${at} › ${ch.id} › solution`, () => sqlCheck(template, ch.solution, { expected: ch.expected, verify })]);
+        checks.push([solutionLabel, retryOnce(solutionLabel, () => sqlCheck(template, ch.solution, { expected: ch.expected, verify }))]);
       }
       // One clone at a time: CREATE DATABASE ... TEMPLATE refuses a template another session is copying.
       return { count: checks.length, failures: await runSequentially(checks) };
@@ -409,7 +518,7 @@ if (schema.length) {
   process.exit(1);
 }
 
-const jobMakers = { sql: sqlJobs, redis: redisJobs, js: jsJobs, go: goJobs };
+const jobMakers = { sql: sqlJobs, redis: redisJobs, js: jsJobs, ts: tsJobs, go: goJobs };
 const jobs = levels.flatMap(({ source, trackId, level }) => jobMakers[langOf(trackId)](source, level));
 console.log(`Verifying ${jobs.length} lessons…`);
 for (const signal of ["SIGINT", "SIGTERM"]) {
@@ -428,4 +537,5 @@ try {
 const { failures, checked } = result;
 for (const f of failures) console.error(`\n✗ ${f.label}\n${f.error.replace(/^/gm, "    ")}`);
 if (failures.length) process.exit(1);
+if (flakyRetries.length) console.warn(`⚠ ${flakyRetries.length} SQL check(s) passed only on retry (load-sensitive):\n${flakyRetries.map((l) => `    ${l}`).join("\n")}`);
 console.log(`✓ All practice code passes its checks (${checked} programs).`);

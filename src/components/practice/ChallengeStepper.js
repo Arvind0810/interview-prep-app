@@ -84,6 +84,7 @@ function Solution({ challenge, runtime }) {
 function DoneWhen({ challenge, check, runtime }) {
   if (check === "output") return <CodeBlock code={challenge.expected} label="expected output" tone="output" />;
   if (check === "test") return <p className="text-sm text-muted">Done when every test passes.</p>;
+  if (check === "types") return <p className="text-sm text-muted">Done when the compiler reports no errors. Nothing to run: the types are the answer.</p>;
   if (check === "verify") {
     return (
       <>
@@ -109,6 +110,7 @@ function ChallengeCard({ challenge, runtime, index, total, solved, onSolved, onU
         <span className="text-xs font-semibold uppercase tracking-wider text-accent">Step {index + 1} of {total}</span>
         {solved && <Badge tone="good"><CheckCircle2 size={12} /> Solved</Badge>}
         {check === "test" && <Badge tone="violet">Tests</Badge>}
+        {check === "types" && <Badge tone="violet">Compiler</Badge>}
       </div>
       <h3 className="!mb-2 !mt-1">{challenge.title}</h3>
       <p className="!mt-0"><InlineText text={challenge.task} /></p>
