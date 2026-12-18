@@ -4,7 +4,7 @@
 //
 // Schema
 // track   { id, label, tagline, description, icon, runtime, levels: level[] }
-// runtime { lang: "go" | "sql" | "redis", file, testFile?, setupFile?, checkFile?, loadCommand?, exampleHint,
+// runtime { lang: "go" | "sql" | "redis" | "javascript", file, testFile?, setupFile?, checkFile?, loadCommand?, exampleHint,
 //           run: { [check]: command }, setup } — how the learner runs code for this track; the UI shows it,
 //           the verifier mirrors it.
 // level   { id, title, summary, lessons: lesson[] }
@@ -13,12 +13,13 @@
 // block   { type: "p" | "tip" | "warn", text } | { type: "list", items: string[] }
 //         | { type: "code", code, label? }        — theory code is illustrative and not run
 //         | { type: "h", text }                    — a sub-heading inside the theory
-// example { title, code, output?, check?, notes?: string[] } — a complete program (main.go / query.sql) that is run
+// example { title, code, output?, check?, notes?: string[] } — a complete program (main.go / main.js / query.sql) that is run
 // challenge {
 //   id, title, task,
 //   starter,          — code given to the learner; Go: must compile (`go vet`), SQL: must run without error
 //   check?,           — "output" (default: run it, stdout must equal `expected`)
 //                       Go: | "test" (`go test ./...` must pass) | "vet" (compiles; for servers / non-deterministic programs)
+//                       JavaScript: | "test" (`node --test` must pass; tests in main.test.js)
 //                       SQL / Redis: | "verify" (run the solution, then `verify`; the verify output must equal `expected`)
 //   verify?,          — SQL / Redis: the check commands for check "verify"
 //   verifyAfterMs?,   — Redis: wait this long (max 3000) between the solution and `verify` (expiry checks)
@@ -35,8 +36,9 @@ import goTrack from "./go/index.js";
 import dsaTrack from "./dsa/index.js";
 import sqlTrack from "./sql/index.js";
 import redisTrack from "./redis/index.js";
+import javascriptTrack from "./javascript/index.js";
 
-export const TRACKS = [goTrack, dsaTrack, sqlTrack, redisTrack];
+export const TRACKS = [goTrack, dsaTrack, sqlTrack, redisTrack, javascriptTrack];
 
 export const findTrack = (trackId) => TRACKS.find((t) => t.id === trackId);
 

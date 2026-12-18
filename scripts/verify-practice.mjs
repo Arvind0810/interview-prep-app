@@ -6,6 +6,10 @@
 // starter and solution then runs with psql against a fresh clone of it. Solutions must match
 // `expected` (check "output"), or leave the database so that the `verify` query does (check "verify").
 //
+// JavaScript track (javascript): each lesson runs in a temp folder with an ES-module package.json using the
+// local `node`: the example runs (stdout must match `output`), every starter must parse (`node --check`)
+// and must NOT already pass its check, and every solution must pass (stdout match, or `node --test`).
+//
 // Redis track (redis): each lesson's `setup` (which must start with FLUSHDB) is loaded into a numbered
 // database of a throwaway redis:7-alpine container, then every example, starter and solution runs there
 // with `redis-cli --no-raw`, exactly as learners run it. Needs Docker; the container is started on a
@@ -30,7 +34,14 @@ const RUN_TIMEOUT_MS = 120_000;
 const ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const SQL_TRACKS = new Set(["sql"]);
 const REDIS_TRACKS = new Set(["redis"]);
-const CHECKS = { go: new Set(["output", "test", "vet"]), sql: new Set(["output", "verify"]), redis: new Set(["output", "verify"]) };
+const JS_TRACKS = new Set(["javascript"]);
+const JS_TIMEOUT_MS = 30_000;
+const CHECKS = {
+  go: new Set(["output", "test", "vet"]),
+  js: new Set(["output", "test"]),
+  sql: new Set(["output", "verify"]),
+  redis: new Set(["output", "verify"]),
+};
 const DB_PREFIX = "practice_verify_";
 // Same flags the lessons tell learners to use: ignore ~/.psqlrc, no command tags, stop on error.
 const PSQL_FLAGS = ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-P", "pager=off"];
@@ -54,7 +65,8 @@ async function loadLevels(args) {
   }));
 }
 
-const langOf = (trackId) => (SQL_TRACKS.has(trackId) ? "sql" : REDIS_TRACKS.has(trackId) ? "redis" : "go");
+const langOf = (trackId) =>
+  SQL_TRACKS.has(trackId) ? "sql" : REDIS_TRACKS.has(trackId) ? "redis" : JS_TRACKS.has(trackId) ? "js" : "go";
 
 function schemaErrors({ source, trackId, level }) {
   const lang = langOf(trackId);
@@ -68,7 +80,7 @@ function schemaErrors({ source, trackId, level }) {
     if (lessonIds.has(lesson.id)) errors.push(`${at}: duplicate lesson id`);
     lessonIds.add(lesson.id);
     for (const field of ["title", "summary"]) if (!lesson[field]) errors.push(`${at}: missing ${field}`);
-    if (lang !== "go" && !lesson.setup) errors.push(`${at}: ${lang} lessons need setup`);
+    if ((lang === "sql" || lang === "redis") && !lesson.setup) errors.push(`${at}: ${lang} lessons need setup`);
     if (lang === "redis" && lesson.setup && !/^\s*FLUSHDB\b/i.test(lesson.setup)) errors.push(`${at}: redis setup must start with FLUSHDB`);
     if (lang === "redis") for (const [where2, code] of redisCodeOf(lesson)) {
       const bad = bannedRedis(code);
@@ -133,6 +145,69 @@ function goJobs(source, level) {
     for (const ch of lesson.challenges) {
       checks.push([`${at} › ${ch.id} › starter`, () => goRun({ "main.go": ch.starter, "main_test.go": ch.tests }, "vet")]);
       checks.push([`${at} › ${ch.id} › solution`, () => goRun({ "main.go": ch.solution, "main_test.go": ch.tests ?? ch.solutionTest }, ch.check ?? "output", ch.expected)]);
+    }
+    return { count: checks.length, failures: await runSequentially(checks) };
+  });
+}
+
+// ---------- JavaScript ----------
+
+const JS_PACKAGE = '{ "type": "module", "private": true }\n';
+
+// Runs one program in its own folder. Resolves to { ok, stdout, stderr }; never throws.
+async function nodeRun(files, args) {
+  const dir = await mkdtemp(path.join(tmpdir(), "practice-js-"));
+  try {
+    await writeFile(path.join(dir, "package.json"), JS_PACKAGE);
+    for (const [name, body] of Object.entries(files)) if (body) await writeFile(path.join(dir, name), body);
+    const env = { ...process.env, NODE_OPTIONS: "", NO_COLOR: "1" };
+    try {
+      const { stdout, stderr } = await exec("node", args, { cwd: dir, timeout: JS_TIMEOUT_MS, env });
+      return { ok: true, stdout, stderr };
+    } catch (err) {
+      return { ok: false, stdout: err.stdout ?? "", stderr: err.stderr || err.message || String(err) };
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const jsFailure = (run) => errorText({ stderr: run.stderr, stdout: run.stdout });
+
+// check "output": stdout must equal `expected`. "test": `node --test` must pass. "run": it just has to exit cleanly.
+async function jsSolutionError(files, check, expected) {
+  const run = await nodeRun(files, check === "test" ? ["--test"] : ["main.js"]);
+  if (!run.ok) return jsFailure(run);
+  if (check === "test" || check === "run") return null;
+  return normalise(run.stdout) === normalise(expected) ? null : outputDiff(expected, run.stdout);
+}
+
+// A starter must parse, and must not already do what the challenge asks.
+async function jsStarterError(ch) {
+  const check = ch.check ?? "output";
+  const files = { "main.js": ch.starter, "main.test.js": ch.tests };
+  for (const name of ["main.js", "main.test.js"]) {
+    if (!files[name]) continue;
+    const parsed = await nodeRun(files, ["--check", name]);
+    if (!parsed.ok) return `${name} does not parse:\n${jsFailure(parsed)}`;
+  }
+  if (check === "output") {
+    const run = await nodeRun(files, ["main.js"]);
+    return run.ok && normalise(run.stdout) === normalise(ch.expected) ? "starter already prints the expected output" : null;
+  }
+  if (!ch.tests) return null; // the learner writes the tests: nothing to fail yet
+  const run = await nodeRun(files, ["--test"]);
+  return run.ok ? "starter already passes its tests" : null;
+}
+
+function jsJobs(source, level) {
+  return level.lessons.map((lesson) => async () => {
+    const at = `${source} › ${lesson.id}`;
+    const ex = lesson.example;
+    const checks = [[`${at} › example`, () => jsSolutionError({ "main.js": ex.code }, ex.check ?? (ex.output != null ? "output" : "run"), ex.output)]];
+    for (const ch of lesson.challenges) {
+      checks.push([`${at} › ${ch.id} › starter`, () => jsStarterError(ch)]);
+      checks.push([`${at} › ${ch.id} › solution`, () => jsSolutionError({ "main.js": ch.solution, "main.test.js": ch.tests ?? ch.solutionTest }, ch.check ?? "output", ch.expected)]);
     }
     return { count: checks.length, failures: await runSequentially(checks) };
   });
@@ -334,7 +409,7 @@ if (schema.length) {
   process.exit(1);
 }
 
-const jobMakers = { sql: sqlJobs, redis: redisJobs, go: goJobs };
+const jobMakers = { sql: sqlJobs, redis: redisJobs, js: jsJobs, go: goJobs };
 const jobs = levels.flatMap(({ source, trackId, level }) => jobMakers[langOf(trackId)](source, level));
 console.log(`Verifying ${jobs.length} lessons…`);
 for (const signal of ["SIGINT", "SIGTERM"]) {
