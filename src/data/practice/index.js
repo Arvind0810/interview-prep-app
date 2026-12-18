@@ -4,11 +4,12 @@
 //
 // Schema
 // track   { id, label, tagline, description, icon, runtime, levels: level[] }
-// runtime { lang: "go" | "sql", file, testFile?, exampleHint, run: { [check]: command }, setup } — how the
-//           learner runs code for this track; the UI shows it, the verifier mirrors it.
+// runtime { lang: "go" | "sql" | "redis", file, testFile?, setupFile?, checkFile?, loadCommand?, exampleHint,
+//           run: { [check]: command }, setup } — how the learner runs code for this track; the UI shows it,
+//           the verifier mirrors it.
 // level   { id, title, summary, lessons: lesson[] }
 // lesson  { id (unique within its track, kebab-case), title, summary, minutes, setup? (SQL tracks:
-//           creates and seeds the lesson's tables; re-run to reset), theory: block[], example, challenges: challenge[], interview?: { q, a }[] }
+//           creates and seeds the lesson's tables or keys; re-run to reset; Redis setup starts with FLUSHDB), theory: block[], example, challenges: challenge[], interview?: { q, a }[] }
 // block   { type: "p" | "tip" | "warn", text } | { type: "list", items: string[] }
 //         | { type: "code", code, label? }        — theory code is illustrative and not run
 //         | { type: "h", text }                    — a sub-heading inside the theory
@@ -18,8 +19,10 @@
 //   starter,          — code given to the learner; Go: must compile (`go vet`), SQL: must run without error
 //   check?,           — "output" (default: run it, stdout must equal `expected`)
 //                       Go: | "test" (`go test ./...` must pass) | "vet" (compiles; for servers / non-deterministic programs)
-//                       SQL: | "verify" (run the solution, then `verify`; the verify query's output must equal `expected`)
-//   verify?,          — SQL: the check query for check "verify"
+//                       SQL / Redis: | "verify" (run the solution, then `verify`; the verify output must equal `expected`)
+//   verify?,          — SQL / Redis: the check commands for check "verify"
+//   verifyAfterMs?,   — Redis: wait this long (max 3000) between the solution and `verify` (expiry checks)
+//   allowError?,      — Redis: the solution may print "(error)" (teaching an error reply)
 //   expected?,        — stdout for check "output", or of the verify query for check "verify"
 //   tests?,           — Go: main_test.go handed to the learner to make pass
 //   hints: string[], solution, solutionTest? (Go: main_test.go the learner writes),
@@ -31,8 +34,9 @@ import { challengeKey } from "./keys.js";
 import goTrack from "./go/index.js";
 import dsaTrack from "./dsa/index.js";
 import sqlTrack from "./sql/index.js";
+import redisTrack from "./redis/index.js";
 
-export const TRACKS = [goTrack, dsaTrack, sqlTrack];
+export const TRACKS = [goTrack, dsaTrack, sqlTrack, redisTrack];
 
 export const findTrack = (trackId) => TRACKS.find((t) => t.id === trackId);
 

@@ -88,13 +88,13 @@ function DoneWhen({ challenge, check, runtime }) {
     return (
       <>
         <p className="!mb-0 text-sm text-muted">
-          This one changes data, so check the result with this query. Re-run the lesson&apos;s <code>setup.sql</code> to reset before another attempt.
+          This one changes data, so check the result with this query. Re-run the lesson&apos;s <code>{runtime.setupFile}</code> to reset before another attempt.
         </p>
-        <CodeBlock code={challenge.verify} label="check.sql" />
+        <CodeBlock code={challenge.verify} label={runtime.checkFile} />
         <div className="flex items-center gap-2 text-sm text-muted">
-          <Terminal size={15} className="text-accent" /> Run it: <code>{runtime.run.output.replace(runtime.file, "check.sql")}</code>
+          <Terminal size={15} className="text-accent" /> Run it: <code>{runtime.run.output.replace(runtime.file, runtime.checkFile)}</code>
         </div>
-        <CodeBlock code={challenge.expected} label="expected output of check.sql" tone="output" />
+        <CodeBlock code={challenge.expected} label={`expected output of ${runtime.checkFile}`} tone="output" />
       </>
     );
   }

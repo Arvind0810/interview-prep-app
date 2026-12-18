@@ -71,11 +71,11 @@ export default async function PracticeLessonPage({ params }) {
           <p className="flex items-start gap-2">
             <Database size={18} className="mt-1 shrink-0 text-accent" />
             <span>
-              Save this as <code>setup.sql</code> and load it with <code>psql -X -q practice -f setup.sql</code>.
-              Run it again any time to reset the data, for example after a challenge that changes rows.
+              Save this as <code>{track.runtime.setupFile}</code> and load it with <code>{track.runtime.loadCommand}</code>.
+              Run it again any time to reset the data, for example after a challenge that changes it.
             </span>
           </p>
-          <CodeBlock code={lesson.setup} label="setup.sql" />
+          <CodeBlock code={lesson.setup} label={track.runtime.setupFile} />
         </>
       )}
 

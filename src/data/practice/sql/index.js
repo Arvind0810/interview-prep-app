@@ -15,6 +15,9 @@ const track = {
   runtime: {
     lang: "sql",
     file: "query.sql",
+    setupFile: "setup.sql",
+    checkFile: "check.sql",
+    loadCommand: "psql -X -q practice -f setup.sql",
     exampleHint: "Load the lesson data first (above), then save this as `query.sql` and run `psql -X -q practice -f query.sql`, or paste it into a psql session.",
     run: { output: "psql -X -q practice -f query.sql", verify: "psql -X -q practice -f query.sql" },
     setup: "createdb practice\n# each lesson: load (or reset) its data\npsql -X -q practice -f setup.sql\n# then run your answer\npsql -X -q practice -f query.sql",

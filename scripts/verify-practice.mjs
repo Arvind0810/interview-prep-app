@@ -6,10 +6,15 @@
 // starter and solution then runs with psql against a fresh clone of it. Solutions must match
 // `expected` (check "output"), or leave the database so that the `verify` query does (check "verify").
 //
+// Redis track (redis): each lesson's `setup` (which must start with FLUSHDB) is loaded into a numbered
+// database of a throwaway redis:7-alpine container, then every example, starter and solution runs there
+// with `redis-cli --no-raw`, exactly as learners run it. Needs Docker; the container is started on a
+// random 127.0.0.1 port, never touches any other container, and is removed on exit.
+//
 // Usage: npm run practice:verify                                 — every track
 //        npm run practice:verify -- src/data/practice/sql/level2.js — just those level files
-// Needs the Go toolchain, and for SQL a local PostgreSQL reachable by psql (PG* env vars respected).
-// It only ever creates and drops databases named practice_verify_*.
+// Needs the Go toolchain; for SQL a local PostgreSQL reachable by psql (PG* env vars respected); for Redis Docker.
+// It only ever creates and drops databases named practice_verify_* and one redis container of its own.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -24,7 +29,8 @@ const GO_MOD = "module practice\n\ngo 1.24\n";
 const RUN_TIMEOUT_MS = 120_000;
 const ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const SQL_TRACKS = new Set(["sql"]);
-const CHECKS = { go: new Set(["output", "test", "vet"]), sql: new Set(["output", "verify"]) };
+const REDIS_TRACKS = new Set(["redis"]);
+const CHECKS = { go: new Set(["output", "test", "vet"]), sql: new Set(["output", "verify"]), redis: new Set(["output", "verify"]) };
 const DB_PREFIX = "practice_verify_";
 // Same flags the lessons tell learners to use: ignore ~/.psqlrc, no command tags, stop on error.
 const PSQL_FLAGS = ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-P", "pager=off"];
@@ -48,7 +54,7 @@ async function loadLevels(args) {
   }));
 }
 
-const langOf = (trackId) => (SQL_TRACKS.has(trackId) ? "sql" : "go");
+const langOf = (trackId) => (SQL_TRACKS.has(trackId) ? "sql" : REDIS_TRACKS.has(trackId) ? "redis" : "go");
 
 function schemaErrors({ source, trackId, level }) {
   const lang = langOf(trackId);
@@ -62,7 +68,12 @@ function schemaErrors({ source, trackId, level }) {
     if (lessonIds.has(lesson.id)) errors.push(`${at}: duplicate lesson id`);
     lessonIds.add(lesson.id);
     for (const field of ["title", "summary"]) if (!lesson[field]) errors.push(`${at}: missing ${field}`);
-    if (lang === "sql" && !lesson.setup) errors.push(`${at}: SQL lessons need setup`);
+    if (lang !== "go" && !lesson.setup) errors.push(`${at}: ${lang} lessons need setup`);
+    if (lang === "redis" && lesson.setup && !/^\s*FLUSHDB\b/i.test(lesson.setup)) errors.push(`${at}: redis setup must start with FLUSHDB`);
+    if (lang === "redis") for (const [where2, code] of redisCodeOf(lesson)) {
+      const bad = bannedRedis(code);
+      if (bad) errors.push(`${at} › ${where2}: ${bad}`);
+    }
     if (!Array.isArray(lesson.theory) || lesson.theory.length === 0) errors.push(`${at}: theory[] is empty`);
     if (!lesson.example?.code) errors.push(`${at}: example.code is missing`);
     if (!Array.isArray(lesson.challenges) || lesson.challenges.length === 0) errors.push(`${at}: challenges[] is empty`);
@@ -196,6 +207,104 @@ function sqlJobs(source, level) {
   });
 }
 
+// ---------- Redis ----------
+
+const REDIS_IMAGE = "redis:7-alpine";
+const REDIS_DB_COUNT = 64; // the container runs with --databases 64; each concurrent lesson owns one
+// Commands that would leak across databases, block forever, or change the shared server.
+const REDIS_BANNED = /^\s*(flushall|config|select|debug|shutdown|replicaof|slaveof|swapdb|move|migrate|wait|waitaof|monitor|subscribe|psubscribe|ssubscribe|acl|module|failover|cluster|save|bgsave|bgrewriteaof|client\s+(kill|pause)|script\s+flush|function\s+flush)\b/i;
+const MAX_VERIFY_WAIT_MS = 3000;
+let redisServer = null;
+let redisStarting = null;
+
+function redisCodeOf(lesson) {
+  const named = [["setup", lesson.setup], ["example", lesson.example?.code]];
+  for (const ch of lesson.challenges ?? []) {
+    named.push([`${ch.id} starter`, ch.starter], [`${ch.id} solution`, ch.solution], [`${ch.id} verify`, ch.verify]);
+  }
+  return named.filter(([, code]) => code);
+}
+
+function bannedRedis(code) {
+  for (const line of code.split("\n")) {
+    if (line.trim().startsWith("#")) return `comment line (redis-cli would run it as a command): ${line.trim().slice(0, 50)}`;
+    if (REDIS_BANNED.test(line)) return `command not allowed in runnable code: ${line.trim().slice(0, 50)}`;
+  }
+  return null;
+}
+
+async function startRedis() {
+  const { stdout } = await exec("docker", ["run", "-d", "--rm", "--label", "practice-verify=1", "-p", "127.0.0.1:0:6379", REDIS_IMAGE, "redis-server", "--save", "", "--appendonly", "no", "--databases", String(REDIS_DB_COUNT)]);
+  const id = stdout.trim();
+  for (let i = 0; i < 50; i++) {
+    try {
+      const { stdout: pong } = await exec("docker", ["exec", id, "redis-cli", "ping"]);
+      if (pong.trim() === "PONG") return { id, freeDbs: Array.from({ length: REDIS_DB_COUNT - 1 }, (_, n) => n + 1) };
+    } catch { /* not accepting connections yet */ }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  await exec("docker", ["stop", id]).catch(() => {});
+  throw new Error("redis container did not become ready");
+}
+
+// Concurrent lessons all ask for the server at once: they must share one start, not race to make several.
+const getRedis = () => {
+  redisStarting ??= startRedis().then((server) => (redisServer = server));
+  return redisStarting;
+};
+
+async function stopRedis() {
+  const server = redisServer ?? (await redisStarting?.catch(() => null));
+  redisServer = null;
+  redisStarting = null;
+  if (server) await exec("docker", ["stop", "-t", "1", server.id]).catch(() => {});
+}
+
+// Feeds `input` to redis-cli on stdin, as `redis-cli --no-raw -n N < file` does for learners.
+function redisCli(db, input) {
+  const call = exec("docker", ["exec", "-i", redisServer.id, "redis-cli", "--no-raw", "-n", String(db)], { timeout: RUN_TIMEOUT_MS });
+  call.child.stdin.end(input.endsWith("\n") ? input : `${input}\n`);
+  return call;
+}
+
+async function redisCheck(db, lesson, code, { expected, verify, waitMs = 0, allowError = false } = {}) {
+  try {
+    const loaded = await redisCli(db, lesson.setup);
+    if (loaded.stdout.includes("(error)")) return `setup failed:\n${loaded.stdout}`;
+    const { stdout } = await redisCli(db, code);
+    if (expected == null) return null;
+    if (!verify) return normalise(stdout) === normalise(expected) ? null : outputDiff(expected, stdout);
+    if (!allowError && stdout.includes("(error)")) return `solution produced an error:\n${stdout}`;
+    if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    const got = (await redisCli(db, verify)).stdout;
+    return normalise(got) === normalise(expected) ? null : outputDiff(expected, got);
+  } catch (err) {
+    return errorText(err);
+  }
+}
+
+function redisJobs(source, level) {
+  return level.lessons.map((lesson) => async () => {
+    const at = `${source} › ${lesson.id}`;
+    const server = await getRedis();
+    while (server.freeDbs.length === 0) await new Promise((resolve) => setTimeout(resolve, 50));
+    const db = server.freeDbs.shift();
+    try {
+      const ex = lesson.example;
+      const checks = [[`${at} › example`, () => redisCheck(db, lesson, ex.code, { expected: ex.output })]];
+      for (const ch of lesson.challenges) {
+        const verify = (ch.check ?? "output") === "verify" ? ch.verify : null;
+        const wait = Math.min(ch.verifyAfterMs ?? 0, MAX_VERIFY_WAIT_MS);
+        checks.push([`${at} › ${ch.id} › starter`, () => redisCheck(db, lesson, ch.starter)]);
+        checks.push([`${at} › ${ch.id} › solution`, () => redisCheck(db, lesson, ch.solution, { expected: ch.expected, verify, waitMs: wait, allowError: ch.allowError })]);
+      }
+      return { count: checks.length, failures: await runSequentially(checks) };
+    } finally {
+      server.freeDbs.push(db);
+    }
+  });
+}
+
 // ---------- runner ----------
 
 async function pool(jobs, size) {
@@ -225,11 +334,23 @@ if (schema.length) {
   process.exit(1);
 }
 
-const jobs = levels.flatMap(({ source, trackId, level }) =>
-  langOf(trackId) === "sql" ? sqlJobs(source, level) : goJobs(source, level)
-);
+const jobMakers = { sql: sqlJobs, redis: redisJobs, go: goJobs };
+const jobs = levels.flatMap(({ source, trackId, level }) => jobMakers[langOf(trackId)](source, level));
 console.log(`Verifying ${jobs.length} lessons…`);
-const { failures, checked } = await pool(jobs, Math.max(2, availableParallelism() - 1));
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, async () => {
+    await stopRedis();
+    process.exit(130);
+  });
+}
+
+let result;
+try {
+  result = await pool(jobs, Math.max(2, availableParallelism() - 1));
+} finally {
+  await stopRedis();
+}
+const { failures, checked } = result;
 for (const f of failures) console.error(`\n✗ ${f.label}\n${f.error.replace(/^/gm, "    ")}`);
 if (failures.length) process.exit(1);
 console.log(`✓ All practice code passes its checks (${checked} programs).`);
