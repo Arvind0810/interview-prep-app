@@ -35,13 +35,14 @@ import { promisify } from "node:util";
 const exec = promisify(execFile);
 const ROOT = path.resolve(import.meta.dirname, "..");
 const GO_MOD = "module practice\n\ngo 1.24\n";
-const RUN_TIMEOUT_MS = 120_000;
+// Generous on purpose: a loaded machine (AV scanning temp files, other builds) can stretch a 2s tsc or go build past a minute.
+const RUN_TIMEOUT_MS = 300_000;
 const ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const SQL_TRACKS = new Set(["sql"]);
 const REDIS_TRACKS = new Set(["redis"]);
 const JS_TRACKS = new Set(["javascript"]);
 const TS_TRACKS = new Set(["typescript"]);
-const TSC_TIMEOUT_MS = 60_000;
+const TSC_TIMEOUT_MS = 180_000;
 const TSC_BIN = path.join(ROOT, "node_modules", ".bin", "tsc");
 const TS_TYPE_ROOTS = path.join(ROOT, "node_modules", "@types");
 // The same tsconfig the lesson setup box tells learners to create (plus typeRoots for the temp folder).
@@ -49,7 +50,7 @@ const TS_BASE_OPTIONS = {
   target: "ES2023", module: "NodeNext", moduleResolution: "NodeNext", strict: true, noEmit: true,
   skipLibCheck: true, allowImportingTsExtensions: true, types: ["node"],
 };
-const JS_TIMEOUT_MS = 30_000;
+const JS_TIMEOUT_MS = 90_000;
 const CHECKS = {
   go: new Set(["output", "test", "vet"]),
   js: new Set(["output", "test"]),
@@ -65,7 +66,10 @@ const PSQL_FLAGS = ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-P", "pager=off"];
 // header that lost its alignment still fails.
 const normalise = (text) =>
   text.replace(/\r\n/g, "\n").split("\n").map((l) => l.trimEnd()).join("\n").replace(/^\n+|\n+$/g, "");
-const errorText = (err) => (err.stderr || err.stdout || err.message || String(err)).trim().split("\n").slice(0, 15).join("\n");
+// execFile reports a timeout as a bare "Command failed" with the process killed; say so, so a slow machine is not read as a bad lesson.
+const killedNote = (err) =>
+  err.killed && err.signal && !String(err.code).startsWith("ERR_") ? `timed out and was killed (${err.signal}): ${err.cmd ?? "process"}` : null;
+const errorText = (err) => (killedNote(err) || err.stderr || err.stdout || err.message || String(err)).trim().split("\n").slice(0, 15).join("\n");
 const outputDiff = (expected, got) => `output differs\n--- expected\n${normalise(expected)}\n--- got\n${normalise(got)}`;
 
 async function loadLevels(args) {
@@ -195,7 +199,8 @@ async function nodeRun(files, args) {
       const { stdout, stderr } = await exec("node", args, { cwd: dir, timeout: JS_TIMEOUT_MS, env });
       return { ok: true, stdout, stderr };
     } catch (err) {
-      return { ok: false, stdout: err.stdout ?? "", stderr: err.stderr || err.message || String(err) };
+      const timedOut = killedNote(err);
+      return { ok: false, timedOut: Boolean(timedOut), stdout: err.stdout ?? "", stderr: timedOut || err.stderr || err.message || String(err) };
     }
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -219,14 +224,17 @@ async function jsStarterError(ch) {
   for (const name of ["main.js", "main.test.js"]) {
     if (!files[name]) continue;
     const parsed = await nodeRun(files, ["--check", name]);
+    if (parsed.timedOut) return jsFailure(parsed);
     if (!parsed.ok) return `${name} does not parse:\n${jsFailure(parsed)}`;
   }
   if (check === "output") {
     const run = await nodeRun(files, ["main.js"]);
+    if (run.timedOut) return jsFailure(run);
     return run.ok && normalise(run.stdout) === normalise(ch.expected) ? "starter already prints the expected output" : null;
   }
   if (!ch.tests) return null; // the learner writes the tests: nothing to fail yet
   const run = await nodeRun(files, ["--test"]);
+  if (run.timedOut) return jsFailure(run);
   return run.ok ? "starter already passes its tests" : null;
 }
 
@@ -261,14 +269,16 @@ async function tsRun(files, { options = {}, node = null } = {}) {
       result.tsc = { ok: true, codes: [], text: "" };
     } catch (err) {
       const text = `${err.stdout ?? ""}${err.stderr ?? ""}`.trim();
-      result.tsc = { ok: false, codes: [...text.matchAll(/error (TS\d+)/g)].map((m) => m[1]), text: text || err.message };
+      const timedOut = killedNote(err);
+      result.tsc = { ok: false, timedOut: Boolean(timedOut), codes: timedOut ? [] : [...text.matchAll(/error (TS\d+)/g)].map((m) => m[1]), text: timedOut || text || err.message };
     }
     if (node) {
       try {
         const { stdout, stderr } = await exec("node", node, { cwd: dir, timeout: JS_TIMEOUT_MS, env });
         result.node = { ok: true, stdout, stderr };
       } catch (err) {
-        result.node = { ok: false, stdout: err.stdout ?? "", stderr: err.stderr || err.message || String(err) };
+        const timedOut = killedNote(err);
+        result.node = { ok: false, timedOut: Boolean(timedOut), stdout: err.stdout ?? "", stderr: timedOut || err.stderr || err.message || String(err) };
       }
     }
     return result;
@@ -296,6 +306,7 @@ async function tsStarterError(ch, options) {
   const check = ch.check ?? "output";
   const files = { "main.ts": ch.starter, "main.test.ts": ch.tests };
   const run = await tsRun(files, { options, node: check === "types" ? null : check === "test" && ch.tests ? ["--test"] : check === "test" ? null : ["main.ts"] });
+  if (run.tsc.timedOut || run.node?.timedOut) return errorText({ message: run.tsc.timedOut ? run.tsc.text : run.node.stderr });
   const syntax = run.tsc.codes.filter(isSyntaxCode);
   if (syntax.length) return `starter has a syntax error (${syntax.join(", ")}):\n${tsText(run.tsc.text)}`;
   const missing = (ch.starterErrors ?? []).filter((code) => !run.tsc.codes.includes(code));
