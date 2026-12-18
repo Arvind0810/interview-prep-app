@@ -1,6 +1,5 @@
 "use client";
 import { useState } from "react";
-import Link from "next/link";
 import { ArrowRight, CheckCircle2, ExternalLink, Eye, EyeOff, Lightbulb, Lock, PartyPopper, RotateCcw, Terminal } from "lucide-react";
 import { challengeKey } from "@/data/practice/keys";
 import { Badge, Button } from "@/components/ui";
@@ -10,11 +9,6 @@ import { usePracticeProgress } from "@/components/practice/usePracticeProgress";
 
 const leetcodeUrl = (slug) => `https://leetcode.com/problems/${slug}/`;
 
-const RUN_COMMANDS = {
-  output: "go run .",
-  test: "go test ./...",
-  vet: "go vet ./... && go run .",
-};
 
 function StepTabs({ challenges, current, isSolved, isLocked, onPick }) {
   return (
@@ -65,7 +59,7 @@ function Hints({ hints }) {
   );
 }
 
-function Solution({ challenge }) {
+function Solution({ challenge, runtime }) {
   const [open, setOpen] = useState(false);
   return (
     <div>
@@ -74,8 +68,8 @@ function Solution({ challenge }) {
       </Button>
       {open && (
         <div className="mt-2">
-          <CodeBlock code={challenge.solution} label="main.go — solution" />
-          {challenge.solutionTest && <CodeBlock code={challenge.solutionTest} label="main_test.go — solution" />}
+          <CodeBlock code={challenge.solution} label={`${runtime.file} — solution`} />
+          {challenge.solutionTest && <CodeBlock code={challenge.solutionTest} label={`${runtime.testFile} — solution`} />}
           <div className="rounded-xl border border-good/30 bg-good/5 p-4 text-sm text-fg">
             <div className="mb-1 font-semibold text-good">Why it works</div>
             <InlineText text={challenge.explain} />
@@ -86,7 +80,28 @@ function Solution({ challenge }) {
   );
 }
 
-function ChallengeCard({ challenge, index, total, solved, onSolved, onUndo }) {
+// What "done" looks like for each kind of check.
+function DoneWhen({ challenge, check, runtime }) {
+  if (check === "output") return <CodeBlock code={challenge.expected} label="expected output" tone="output" />;
+  if (check === "test") return <p className="text-sm text-muted">Done when every test passes.</p>;
+  if (check === "verify") {
+    return (
+      <>
+        <p className="!mb-0 text-sm text-muted">
+          This one changes data, so check the result with this query. Re-run the lesson&apos;s <code>setup.sql</code> to reset before another attempt.
+        </p>
+        <CodeBlock code={challenge.verify} label="check.sql" />
+        <div className="flex items-center gap-2 text-sm text-muted">
+          <Terminal size={15} className="text-accent" /> Run it: <code>{runtime.run.output.replace(runtime.file, "check.sql")}</code>
+        </div>
+        <CodeBlock code={challenge.expected} label="expected output of check.sql" tone="output" />
+      </>
+    );
+  }
+  return null;
+}
+
+function ChallengeCard({ challenge, runtime, index, total, solved, onSolved, onUndo }) {
   const check = challenge.check ?? "output";
   return (
     <div className="mt-4 rounded-2xl border border-border bg-panel p-5 shadow-card">
@@ -98,18 +113,17 @@ function ChallengeCard({ challenge, index, total, solved, onSolved, onUndo }) {
       <h3 className="!mb-2 !mt-1">{challenge.title}</h3>
       <p className="!mt-0"><InlineText text={challenge.task} /></p>
 
-      <CodeBlock code={challenge.starter} label="main.go — starter" />
-      {challenge.tests && <CodeBlock code={challenge.tests} label="main_test.go — make these pass" />}
+      <CodeBlock code={challenge.starter} label={`${runtime.file} — starter`} />
+      {challenge.tests && <CodeBlock code={challenge.tests} label={`${runtime.testFile} — make these pass`} />}
 
       <div className="flex items-center gap-2 text-sm text-muted">
-        <Terminal size={15} className="text-accent" /> Run it: <code>{RUN_COMMANDS[check]}</code>
+        <Terminal size={15} className="text-accent" /> Run it: <code>{runtime.run[check]}</code>
       </div>
-      {check === "output" && <CodeBlock code={challenge.expected} label="expected output" tone="output" />}
-      {check === "test" && <p className="text-sm text-muted">Done when every test passes.</p>}
+      <DoneWhen challenge={challenge} check={check} runtime={runtime} />
 
       <div className="mt-4 space-y-3 border-t border-border pt-4">
         <Hints key={`hints-${challenge.id}`} hints={challenge.hints} />
-        <Solution key={`solution-${challenge.id}`} challenge={challenge} />
+        <Solution key={`solution-${challenge.id}`} challenge={challenge} runtime={runtime} />
         {challenge.leetcode && (
           <a href={leetcodeUrl(challenge.leetcode)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-sm">
             Submit it on LeetCode <ExternalLink size={13} />
@@ -129,7 +143,7 @@ function ChallengeCard({ challenge, index, total, solved, onSolved, onUndo }) {
 }
 
 // Challenges unlock in order: a step opens once every step before it is solved.
-export default function ChallengeStepper({ trackId, lessonId, challenges, next }) {
+export default function ChallengeStepper({ trackId, runtime, lessonId, challenges, next }) {
   const { solved, setSolved } = usePracticeProgress();
   const [picked, setPicked] = useState(null);
 
@@ -164,6 +178,7 @@ export default function ChallengeStepper({ trackId, lessonId, challenges, next }
       <ChallengeCard
         key={challenge.id}
         challenge={challenge}
+        runtime={runtime}
         index={current}
         total={challenges.length}
         solved={isSolved(challenge)}

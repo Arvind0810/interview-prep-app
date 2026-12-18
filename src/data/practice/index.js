@@ -3,22 +3,26 @@
 // `npm run practice:verify` (which compiles and runs every snippet with the Go toolchain) can load them.
 //
 // Schema
-// track   { id, label, tagline, description, icon, levels: level[] }
+// track   { id, label, tagline, description, icon, runtime, levels: level[] }
+// runtime { lang: "go" | "sql", file, testFile?, exampleHint, run: { [check]: command }, setup } — how the
+//           learner runs code for this track; the UI shows it, the verifier mirrors it.
 // level   { id, title, summary, lessons: lesson[] }
-// lesson  { id (unique within its track, kebab-case), title, summary, minutes,
-//           theory: block[], example, challenges: challenge[], interview?: { q, a }[] }
+// lesson  { id (unique within its track, kebab-case), title, summary, minutes, setup? (SQL tracks:
+//           creates and seeds the lesson's tables; re-run to reset), theory: block[], example, challenges: challenge[], interview?: { q, a }[] }
 // block   { type: "p" | "tip" | "warn", text } | { type: "list", items: string[] }
 //         | { type: "code", code, label? }        — theory code is illustrative and not run
 //         | { type: "h", text }                    — a sub-heading inside the theory
-// example { title, code, output?, check?, notes?: string[] } — a complete main.go that is run
+// example { title, code, output?, check?, notes?: string[] } — a complete program (main.go / query.sql) that is run
 // challenge {
 //   id, title, task,
-//   starter,          — main.go given to the learner; must compile (`go vet`)
-//   check?,           — "output" (default: `go run .`, stdout must equal `expected`)
-//                       | "test" (`go test ./...` must pass) | "vet" (compiles; for servers / non-deterministic programs)
-//   expected?,        — stdout for check "output"
-//   tests?,           — main_test.go handed to the learner to make pass
-//   hints: string[], solution (main.go), solutionTest? (main_test.go the learner writes),
+//   starter,          — code given to the learner; Go: must compile (`go vet`), SQL: must run without error
+//   check?,           — "output" (default: run it, stdout must equal `expected`)
+//                       Go: | "test" (`go test ./...` must pass) | "vet" (compiles; for servers / non-deterministic programs)
+//                       SQL: | "verify" (run the solution, then `verify`; the verify query's output must equal `expected`)
+//   verify?,          — SQL: the check query for check "verify"
+//   expected?,        — stdout for check "output", or of the verify query for check "verify"
+//   tests?,           — Go: main_test.go handed to the learner to make pass
+//   hints: string[], solution, solutionTest? (Go: main_test.go the learner writes),
 //   explain,          — why the solution works / what to notice
 //   leetcode?,        — LeetCode slug for further practice
 // }
@@ -26,8 +30,9 @@
 import { challengeKey } from "./keys.js";
 import goTrack from "./go/index.js";
 import dsaTrack from "./dsa/index.js";
+import sqlTrack from "./sql/index.js";
 
-export const TRACKS = [goTrack, dsaTrack];
+export const TRACKS = [goTrack, dsaTrack, sqlTrack];
 
 export const findTrack = (trackId) => TRACKS.find((t) => t.id === trackId);
 
@@ -60,8 +65,8 @@ export const isLessonDone = (trackId, lesson, solved) =>
 
 // Titles and ids only: what the roadmap page needs, without shipping lesson bodies to the browser.
 export function practiceOutline() {
-  return TRACKS.map(({ id, label, tagline, description, icon, levels }) => ({
-    id, label, tagline, description, icon,
+  return TRACKS.map(({ id, label, tagline, description, icon, runtime, levels }) => ({
+    id, label, tagline, description, icon, runtime,
     levels: levels.map((level) => ({
       id: level.id,
       title: level.title,

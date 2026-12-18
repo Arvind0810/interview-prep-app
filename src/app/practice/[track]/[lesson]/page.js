@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, ArrowRight, Clock, ListChecks } from "lucide-react";
+import { ArrowLeft, ArrowRight, Clock, Database, ListChecks } from "lucide-react";
 import { TRACKS, findLesson, lessonsOf } from "@/data/practice";
 import { Badge } from "@/components/ui";
 import ChallengeStepper from "@/components/practice/ChallengeStepper";
@@ -65,13 +65,27 @@ export default async function PracticeLessonPage({ params }) {
         <Badge tone="violet"><ListChecks size={12} /> {lesson.challenges.length} challenges</Badge>
       </div>
 
+      {lesson.setup && (
+        <>
+          <h2>Lesson data</h2>
+          <p className="flex items-start gap-2">
+            <Database size={18} className="mt-1 shrink-0 text-accent" />
+            <span>
+              Save this as <code>setup.sql</code> and load it with <code>psql -X -q practice -f setup.sql</code>.
+              Run it again any time to reset the data, for example after a challenge that changes rows.
+            </span>
+          </p>
+          <CodeBlock code={lesson.setup} label="setup.sql" />
+        </>
+      )}
+
       <h2>Theory</h2>
       <TheoryBlocks blocks={lesson.theory} />
 
       <h2>Worked example</h2>
       <h3>{example.title}</h3>
-      <p>Copy it into <code>main.go</code> and run <code>go run .</code>. Change it and watch what happens.</p>
-      <CodeBlock code={example.code} label="main.go" />
+      <p><InlineText text={track.runtime.exampleHint} /></p>
+      <CodeBlock code={example.code} label={track.runtime.file} />
       {example.output != null && <CodeBlock code={example.output} label="output" tone="output" />}
       {example.notes?.length > 0 && (
         <ul>{example.notes.map((note, i) => <li key={i}><InlineText text={note} /></li>)}</ul>
@@ -81,6 +95,7 @@ export default async function PracticeLessonPage({ params }) {
       <p>Work through these in order. Each one builds on the last, and the next unlocks when you tick off the current one.</p>
       <ChallengeStepper
         trackId={track.id}
+        runtime={track.runtime}
         lessonId={lesson.id}
         challenges={lesson.challenges}
         next={next ? { href: lessonHref(track.id, next), title: next.title } : null}

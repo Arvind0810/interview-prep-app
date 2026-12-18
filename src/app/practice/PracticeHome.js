@@ -7,8 +7,6 @@ import { Badge, Button, PageHeader, Panel, ProgressBar, ProgressRing, StatTile, 
 import { trackIcon } from "@/components/practice/trackIcons";
 import { usePracticeProgress } from "@/components/practice/usePracticeProgress";
 
-const SETUP = "mkdir go-practice && cd go-practice\ngo mod init example.com/practice\n# paste a starter into main.go, then:\ngo run .";
-
 const lessonHref = (trackId, lessonId) => `/practice/${trackId}/${lessonId}`;
 
 function lessonStats(trackId, lesson, solved) {
@@ -146,13 +144,13 @@ export default function PracticeHome({ outline, initialTrack }) {
             <div className="mb-2 flex items-center gap-2 font-semibold text-fg"><Terminal size={16} className="text-accent" /> How to practise</div>
             <ol className="!my-0 space-y-1.5 !pl-5 text-sm text-muted">
               <li>Read the theory, then run the worked example.</li>
-              <li>Copy a challenge&apos;s starter into <code>main.go</code>.</li>
+              <li>Copy a challenge&apos;s starter into <code>{track.runtime.file}</code>.</li>
               <li>Solve it until your output matches the expected output, or the tests pass.</li>
               <li>Stuck? Reveal hints one at a time before the solution.</li>
               <li>Tick it off. The next step unlocks.</li>
             </ol>
             <div className="mt-3 text-xs font-semibold uppercase tracking-wider text-subtle">One-time setup</div>
-            <pre className="!mb-0 !mt-1 text-xs"><code>{SETUP}</code></pre>
+            <pre className="!mb-0 !mt-1 text-xs"><code>{track.runtime.setup}</code></pre>
           </Panel>
         </aside>
       </div>
