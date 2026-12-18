@@ -44,7 +44,7 @@ npm run start
 | Practice | `/mock` | Timed mock rounds, self-scored on a 4-point rubric |
 | | `/qbank` | 496 questions: Browse (filters, paged) and Flashcards (Leitner spaced repetition) |
 | | `/quiz`, `/leetcode` | Skill tests, coding problems |
-| | `/practice` | Practice Lab: 7 tracks (Go, DSA in Go, PostgreSQL, Redis, JavaScript, TypeScript, MongoDB) of theory, a worked example and challenges you solve locally. Every snippet is run by `npm run practice:verify`. Progress feeds the dashboard |
+| | `/practice` | Practice Lab: 9 tracks (Go, DSA in Go, PostgreSQL, Redis, JavaScript, TypeScript, MongoDB, Linux & Bash, Docker) of theory, a worked example and challenges you solve locally. Every snippet is run by `npm run practice:verify`. Progress feeds the dashboard |
 | Learn | `/learn` | Course catalogue: 17 lessons with progress, "continue where you left off" |
 | Companies | `/organizations/*` | Each page starts with a uniform recruiter brief (`CompanyBrief`) |
 | Study Library | `/golang`, `/postgresql`, … | Technology reading pages (collapsed in the sidebar) |
@@ -114,7 +114,7 @@ A track is a folder of plain data plus a few lines of wiring. Copy an existing o
 2. **Follow the lesson schema.** It is documented at the top of `src/data/practice/index.js`: each lesson has `setup` (when the language needs it), `theory` blocks, one worked `example` with its `output`, `challenges` (`starter`, `solution`, `hints`, `explain`, and `expected`, `tests` or `verify` for the check) and `interview` questions.
 3. **Register it.** Import the track and add it to `TRACKS` in `src/data/practice/index.js`, and add its icon to `src/components/practice/trackIcons.js`. The Practice Lab tabs, the dashboard card and the progress counters pick it up from there.
 4. **Teach the verifier to run it.** `scripts/verify-practice.mjs` runs every example, starter and solution so no lesson ships broken. A new language needs a runner (see `redisJobs`, `mongoJobs` or `jsJobs`), a track-id set, an entry in `langOf`, `CHECKS` and `jobMakers`, and a paragraph in the file's header comment. A track in an existing language needs none of this.
-5. **Verify it.** `npm run practice:verify -- src/data/practice/<track>/level*.js` checks one track. Plain `npm run practice:verify` checks all of them and is slow, so run it before you push. It needs the Go toolchain, a local PostgreSQL reachable by `psql`, and Docker (Redis and MongoDB run in throwaway containers it removes afterwards).
+5. **Verify it.** `npm run practice:verify -- src/data/practice/<track>/level*.js` checks one track. Plain `npm run practice:verify` checks all of them and is slow, so run it before you push. It needs the Go toolchain, a local PostgreSQL reachable by `psql`, and Docker (Redis, MongoDB, the Linux & Bash checks and the Docker track's image builds all run in throwaway containers and images it removes afterwards).
 6. **Check the site.** Run `npm run lint` and `npm run build`, then open `/practice?track=<id>`.
 
 What the verifier enforces, so authoring goes smoothly:
@@ -122,6 +122,7 @@ What the verifier enforces, so authoring goes smoothly:
 - An example and every solution must produce exactly the expected output (trailing spaces and blank lines at the ends are ignored; everything else is compared), or pass its tests.
 - A starter must be valid code (it compiles, parses or runs). For JavaScript, TypeScript and MongoDB it must also **not** already produce the expected output.
 - Output must be deterministic: sort results, use fixed dates and ids, and print compact single lines.
+- Linux & Bash answers run as the user `learner`, offline, in the image built from `scripts/practice-images/linux.Dockerfile`. Docker starters must build (their container may fail); Docker `verify` scripts read `docker image inspect` JSON with jq.
 - SQL, Redis and MongoDB lessons need a `setup`. Redis setup must start with `FLUSHDB` and MongoDB setup with `db.dropDatabase()`, because each lesson's data is reset before every run; SQL setup is loaded into a fresh database. MongoDB setup must not declare variables.
 
 ## Customization

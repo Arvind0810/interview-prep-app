@@ -26,13 +26,20 @@
 // Solutions must print `expected` (check "output"), or leave the data so that `verify` prints it (check "verify");
 // starters must run cleanly and must NOT already print it. Needs Docker; nothing else is touched.
 //
+// Linux & Bash track (linux): each check runs in its own throwaway container of practice-linux:1 (built from
+// scripts/practice-images/linux.Dockerfile, the same file learners use) as the user `learner`, with no network:
+// the lesson's setup.sh, then answer.sh, then check.sh for check "verify". A non-zero exit fails unless `allowExit`.
+// Docker track (docker): the answer is a Dockerfile (plus the lesson's / challenge's `files` as build context). It is
+// built into a labelled throwaway image (starters must build; their container may fail), then either run (`run` args; stdout must equal `expected`) or, for check
+// "verify", its `docker image inspect` JSON (plus SizeMB) is piped to the `verify` bash/jq script. Images are removed.
+//
 // Usage: npm run practice:verify                                 — every track
 //        npm run practice:verify -- src/data/practice/sql/level2.js — just those level files
-// Needs the Go toolchain; for SQL a local PostgreSQL reachable by psql (PG* env vars respected); for Redis and MongoDB Docker.
+// Needs the Go toolchain; for SQL a local PostgreSQL reachable by psql (PG* env vars respected); for Redis, MongoDB, Linux and Docker tracks Docker.
 // It only ever creates and drops databases named practice_verify_* and one redis and one mongo container of its own.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -49,6 +56,8 @@ const REDIS_TRACKS = new Set(["redis"]);
 const JS_TRACKS = new Set(["javascript"]);
 const TS_TRACKS = new Set(["typescript"]);
 const MONGO_TRACKS = new Set(["mongodb"]);
+const SHELL_TRACKS = new Set(["linux"]);
+const DOCKER_TRACKS = new Set(["docker"]);
 const TSC_TIMEOUT_MS = 180_000;
 const TSC_BIN = path.join(ROOT, "node_modules", ".bin", "tsc");
 const TS_TYPE_ROOTS = path.join(ROOT, "node_modules", "@types");
@@ -65,6 +74,8 @@ const CHECKS = {
   sql: new Set(["output", "verify"]),
   redis: new Set(["output", "verify"]),
   mongo: new Set(["output", "verify"]),
+  shell: new Set(["output", "verify"]),
+  docker: new Set(["output", "verify"]),
 };
 const DB_PREFIX = "practice_verify_";
 // Same flags the lessons tell learners to use: ignore ~/.psqlrc, no command tags, stop on error.
@@ -96,6 +107,8 @@ const langOf = (trackId) =>
   SQL_TRACKS.has(trackId) ? "sql"
     : REDIS_TRACKS.has(trackId) ? "redis"
       : MONGO_TRACKS.has(trackId) ? "mongo"
+      : SHELL_TRACKS.has(trackId) ? "shell"
+      : DOCKER_TRACKS.has(trackId) ? "docker"
         : JS_TRACKS.has(trackId) ? "js"
           : TS_TRACKS.has(trackId) ? "ts"
             : "go";
@@ -630,6 +643,171 @@ function mongoJobs(source, level) {
   });
 }
 
+// ---------- Linux & Bash ----------
+
+const LINUX_IMAGE = "practice-linux:1";
+const LINUX_DOCKERFILE = path.join(ROOT, "scripts", "practice-images", "linux.Dockerfile");
+const SHELL_TIMEOUT_MS = 60_000;
+let linuxImageReady = null;
+
+// Built once per run from scripts/practice-images/linux.Dockerfile (the same file learners build), cached by Docker.
+const ensureLinuxImage = () => {
+  linuxImageReady ??= exec("docker", ["build", "-q", "-t", LINUX_IMAGE, "-f", LINUX_DOCKERFILE, path.dirname(LINUX_DOCKERFILE)], { timeout: RUN_TIMEOUT_MS });
+  return linuxImageReady;
+};
+
+const b64 = (text) => Buffer.from(text ?? "").toString("base64");
+
+// One throwaway container per check: no network, capped memory and processes, as the unprivileged `learner` user.
+// setup.sh runs silently first, then answer.sh, then check.sh when there is one; each is its own bash process,
+// exactly like learners running `bash setup.sh`, `bash answer.sh`, `bash check.sh` in that container.
+async function shellRun(setup, answer, verify) {
+  const script = [
+    `echo ${b64(setup)} | base64 -d > /tmp/setup.sh`,
+    `echo ${b64(answer)} | base64 -d > answer.sh`,
+    `echo ${b64(verify)} | base64 -d > /tmp/check.sh`,
+    `bash /tmp/setup.sh > /tmp/setup.log 2>&1 || { echo "__SETUP_FAILED__"; cat /tmp/setup.log; exit 97; }`,
+    `bash answer.sh > /tmp/out 2> /tmp/err; code=$?`,
+    verify ? `bash /tmp/check.sh` : `cat /tmp/out`,
+    `if [ "$code" != 0 ]; then echo "__EXIT_\${code}__" >&2; cat /tmp/err >&2; fi`,
+  ].join("\n");
+  const call = exec("docker", ["run", "--rm", "-i", "--label", "practice-verify=1", "--network", "none", "--memory", "256m", "--pids-limit", "256", "-u", "learner", LINUX_IMAGE, "bash", "-s"], { timeout: SHELL_TIMEOUT_MS });
+  call.child.stdin.end(script);
+  const { stdout, stderr } = await call;
+  if (stdout.startsWith("__SETUP_FAILED__")) throw new Error(`setup failed:\n${stdout}`);
+  const exit = /__EXIT_(\d+)__/.exec(stderr);
+  return { stdout, exitCode: exit ? Number(exit[1]) : 0, stderr: stderr.replace(/__EXIT_\d+__\n?/, "") };
+}
+
+// "output": stdout equals `expected`. "verify": check.sh prints `expected` after the answer ran. A non-zero exit
+// fails unless the challenge sets `allowExit` (teaching exit codes).
+async function shellSolutionError(lesson, code, { expected, verify, allowExit = false }) {
+  try {
+    const run = await shellRun(lesson.setup, code, verify);
+    if (run.exitCode && !allowExit) return `exited with ${run.exitCode}:\n${run.stderr.trim()}`;
+    return normalise(run.stdout) === normalise(expected) ? null : outputDiff(expected, run.stdout);
+  } catch (err) {
+    return errorText(err);
+  }
+}
+
+async function shellStarterError(lesson, ch) {
+  try {
+    const run = await shellRun(lesson.setup, ch.starter, ch.check === "verify" ? ch.verify : null);
+    if (/syntax error/.test(run.stderr)) return `starter has a syntax error:\n${run.stderr.trim()}`;
+    return normalise(run.stdout) === normalise(ch.expected) ? "starter already produces the expected output" : null;
+  } catch (err) {
+    return `starter does not run cleanly:\n${errorText(err)}`;
+  }
+}
+
+function shellJobs(source, level) {
+  return level.lessons.map((lesson) => async () => {
+    const at = `${source} › ${lesson.id}`;
+    await ensureLinuxImage();
+    const ex = lesson.example;
+    const checks = [[`${at} › example`, () => shellSolutionError(lesson, ex.code, { expected: ex.output, allowExit: ex.allowExit })]];
+    for (const ch of lesson.challenges) {
+      const verify = ch.check === "verify" ? ch.verify : null;
+      checks.push([`${at} › ${ch.id} › starter`, () => shellStarterError(lesson, ch)]);
+      checks.push([`${at} › ${ch.id} › solution`, () => shellSolutionError(lesson, ch.solution, { expected: ch.expected, verify, allowExit: ch.allowExit })]);
+    }
+    return { count: checks.length, failures: await runSequentially(checks) };
+  });
+}
+
+// ---------- Docker ----------
+
+const BUILD_TIMEOUT_MS = 600_000;
+const builtImages = new Set();
+
+// Builds `files` (a Dockerfile plus any context files) into a labelled throwaway image. Network is allowed for the
+// build only (base images, package installs); the image then runs with --network none.
+async function dockerBuild(files) {
+  const dir = await mkdtemp(path.join(tmpdir(), "practice-docker-"));
+  const tag = `practice-verify-${randomBytes(6).toString("hex")}`;
+  try {
+    for (const [name, body] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(dir, name)), { recursive: true });
+      await writeFile(path.join(dir, name), body);
+    }
+    await exec("docker", ["build", "-q", "--label", "practice-verify=1", "-t", tag, dir], { timeout: BUILD_TIMEOUT_MS, env: { ...process.env, DOCKER_BUILDKIT: "1" } });
+    builtImages.add(tag);
+    return tag;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+// What a Docker challenge's check sees: the image's `docker image inspect` JSON (with SizeMB added) on stdin of `verify`,
+// run with jq in the practice image. `run` output is the container's stdout for `docker run --rm <image> ...args`.
+async function dockerCheck(files, { run = [], expected, verify }) {
+  let tag;
+  try {
+    tag = await dockerBuild(files);
+  } catch (err) {
+    err.stage = "build";
+    throw err;
+  }
+  try {
+    if (!verify) {
+      const { stdout } = await exec("docker", ["run", "--rm", "--network", "none", "--label", "practice-verify=1", tag, ...run], { timeout: SHELL_TIMEOUT_MS });
+      return { got: stdout };
+    }
+    const { stdout: inspect } = await exec("docker", ["image", "inspect", tag]);
+    const [info] = JSON.parse(inspect);
+    info.SizeMB = Math.round(info.Size / 1e6);
+    const call = exec("docker", ["run", "--rm", "-i", "--network", "none", LINUX_IMAGE, "bash", "-c", verify], { timeout: SHELL_TIMEOUT_MS });
+    call.child.stdin.end(JSON.stringify(info));
+    return { got: (await call).stdout };
+  } finally {
+    builtImages.delete(tag);
+    await exec("docker", ["rmi", "-f", tag]).catch(() => {});
+  }
+}
+
+// Build context: lesson files, then challenge files, then starterFiles / solutionFiles (e.g. a .dockerignore the learner writes).
+const dockerFiles = (lesson, ch, which) => ({ ...(lesson.files ?? {}), ...(ch.files ?? {}), ...(ch[`${which}Files`] ?? {}), Dockerfile: ch[which] });
+
+async function dockerSolutionError(files, opts) {
+  try {
+    const { got } = await dockerCheck(files, opts);
+    return normalise(got) === normalise(opts.expected) ? null : outputDiff(opts.expected, got);
+  } catch (err) {
+    return errorText(err);
+  }
+}
+
+// A Docker starter must build and must not already pass. A container that fails at run time is fine: often that
+// failure (a wrong ENTRYPOINT, a missing file) is exactly what the challenge asks the learner to fix.
+async function dockerStarterError(files, opts) {
+  try {
+    const { got } = await dockerCheck(files, opts);
+    return normalise(got) === normalise(opts.expected) ? "starter already produces the expected output" : null;
+  } catch (err) {
+    return err.stage === "build" ? `starter does not build:\n${errorText(err)}` : null;
+  }
+}
+
+function dockerJobs(source, level) {
+  return level.lessons.map((lesson) => async () => {
+    const at = `${source} › ${lesson.id}`;
+    await ensureLinuxImage();
+    const ex = lesson.example;
+    const checks = [[`${at} › example`, () => dockerSolutionError({ ...(lesson.files ?? {}), ...(ex.files ?? {}), Dockerfile: ex.code }, { run: ex.run, expected: ex.output, verify: ex.verify })]];
+    for (const ch of lesson.challenges) {
+      const opts = { run: ch.run, expected: ch.expected, verify: ch.check === "verify" ? ch.verify : null };
+      checks.push([`${at} › ${ch.id} › starter`, () => dockerStarterError(dockerFiles(lesson, ch, "starter"), opts)]);
+      checks.push([`${at} › ${ch.id} › solution`, () => dockerSolutionError(dockerFiles(lesson, ch, "solution"), opts)]);
+    }
+    return { count: checks.length, failures: await runSequentially(checks) };
+  });
+}
+
+async function removeBuiltImages() {
+  await Promise.all([...builtImages].map((tag) => exec("docker", ["rmi", "-f", tag]).catch(() => {})));
+}
+
 // ---------- runner ----------
 
 async function pool(jobs, size) {
@@ -659,12 +837,12 @@ if (schema.length) {
   process.exit(1);
 }
 
-const jobMakers = { sql: sqlJobs, redis: redisJobs, mongo: mongoJobs, js: jsJobs, ts: tsJobs, go: goJobs };
+const jobMakers = { sql: sqlJobs, redis: redisJobs, mongo: mongoJobs, shell: shellJobs, docker: dockerJobs, js: jsJobs, ts: tsJobs, go: goJobs };
 const jobs = levels.flatMap(({ source, trackId, level }) => jobMakers[langOf(trackId)](source, level));
 console.log(`Verifying ${jobs.length} lessons…`);
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, async () => {
-    await Promise.all([stopRedis(), stopMongo()]);
+    await Promise.all([stopRedis(), stopMongo(), removeBuiltImages()]);
     process.exit(130);
   });
 }
@@ -673,7 +851,7 @@ let result;
 try {
   result = await pool(jobs, Math.max(2, availableParallelism() - 1));
 } finally {
-  await Promise.all([stopRedis(), stopMongo()]);
+  await Promise.all([stopRedis(), stopMongo(), removeBuiltImages()]);
 }
 const { failures, checked } = result;
 for (const f of failures) console.error(`\n✗ ${f.label}\n${f.error.replace(/^/gm, "    ")}`);
