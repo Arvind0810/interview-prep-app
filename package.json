@@ -23,6 +23,7 @@
     "@neon/realtime": "^0.2.1",
     "@neon/realtime-react": "^0.2.0",
     "@vercel/functions": "^3.11.3",
+    "botid": "^1.5.16",
     "files-sdk": "^3.2.0",
     "jose": "^6.2.18",
     "lucide-react": "^0.468.0",

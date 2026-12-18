@@ -1,3 +1,4 @@
+import { rejectBots } from "@/lib/botGuard";
 import { getUser, unauthorized } from "@/lib/auth/server";
 import { sealProgress } from "@/lib/progress";
 
@@ -12,6 +13,8 @@ const NO_STORE = { "Cache-Control": "private, no-store" };
 // Without a userId it is the page-load probe: signed-out visitors get 200 { signedIn: false }
 // (the normal case, not an error). With a userId it is a renewal, where no/another user is a 401.
 export async function POST(request) {
+  const blocked = await rejectBots();
+  if (blocked) return blocked;
   let expectedUserId;
   try {
     expectedUserId = (await request.json())?.userId;

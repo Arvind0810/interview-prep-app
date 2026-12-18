@@ -106,6 +106,16 @@ src/
 2. Create `src/app/organizations/<slug>/page.js` and render `<CompanyBrief slug="<slug>" />` under the `<h1>`.
 3. Add it to the Companies group in `src/data/nav.js`.
 
+## Bot and scraper protection (Vercel)
+
+Three layers keep crawlers, scrapers and bots out. Real visitors never see a CAPTCHA.
+
+1. **Vercel Firewall (dashboard, no code).** In the Vercel project: **Firewall → Bot Management**, turn on **Bot Protection** (challenge unverified bots) and set **AI Bots** to **Deny** (GPTBot, ClaudeBot, CCBot and other AI scrapers). Both are free on every plan and stop page scraping at the edge.
+2. **Vercel BotID on the API.** `src/instrumentation-client.js` lists the routes the browser calls (`/api/interview`, `/api/interview/grade`, `/api/progress`, `/api/progress/live`, `/api/files`, and the sign-in and sign-up server actions). Each handler calls `rejectBots()` / `isBot()` from `src/lib/botGuard.js` first, and bots get a 403. Add any new browser-called route to **both** places. BotID only works when deployed on Vercel; in `next dev` it reports every request as human. Start `BOTID_DEV_VERDICT=BAD-BOT npm run dev` to test the blocked path locally. Scripts and `curl` calling these routes on the deployed site are treated as bots, by design.
+3. **No indexing.** `/robots.txt` (`src/app/robots.js`) disallows every crawler, and every response carries `X-Robots-Tag: noindex, nofollow, noarchive` (`next.config.mjs`).
+
+None of this stops a human who signs in and copies content; requiring sign-in for content is the next step if that matters.
+
 ## Adding a Practice Lab track
 
 A track is a folder of plain data plus a few lines of wiring. Copy an existing one as a starting point: `src/data/practice/redis/` for tools you drive with commands, `src/data/practice/javascript/` for code that runs with a language runtime.

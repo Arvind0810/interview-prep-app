@@ -1,3 +1,4 @@
+import { rejectBots } from "@/lib/botGuard";
 import { getUser, unauthorized } from "@/lib/auth/server";
 import { parseEntries, readProgress, writeProgress } from "@/lib/progress";
 
@@ -7,6 +8,8 @@ const NO_STORE = { "Cache-Control": "private, no-store" };
 
 // The signed-in user's synced progress rows.
 export async function GET() {
+  const blocked = await rejectBots();
+  if (blocked) return blocked;
   const user = await getUser();
   if (!user) return unauthorized();
   try {
@@ -19,6 +22,8 @@ export async function GET() {
 
 // Upserts { entries: [{ key, value }] } for the signed-in user. user_id never comes from the body.
 export async function PUT(request) {
+  const blocked = await rejectBots();
+  if (blocked) return blocked;
   const user = await getUser();
   if (!user) return unauthorized();
 

@@ -1,3 +1,4 @@
+import { rejectBots } from "@/lib/botGuard";
 import { checkAccess, describeError, isConfigured, missingConfigMessage, withModelFallback } from "@/lib/ai/gemini";
 import { GRADE_SCHEMA, GRADER_INSTRUCTION } from "@/lib/ai/prompts";
 import { roundLabel } from "@/data/aiOptions";
@@ -17,6 +18,8 @@ function transcriptText(config, messages) {
 
 // Grades a finished transcript and returns JSON that matches GRADE_SCHEMA.
 export async function POST(request) {
+  const blocked = await rejectBots();
+  if (blocked) return blocked;
   if (!isConfigured()) return json(503, { error: missingConfigMessage() });
   if (!checkAccess(request)) return json(401, { error: "Access code required." });
 

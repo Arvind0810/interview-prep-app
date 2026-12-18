@@ -1,3 +1,4 @@
+import { rejectBots } from "@/lib/botGuard";
 import { getUser, unauthorized } from "@/lib/auth/server";
 import {
   ALLOWED_TYPES,
@@ -17,6 +18,8 @@ const fail = (status, error) => Response.json({ error }, { status, headers: NO_S
 // GET            → the user's files
 // GET ?key=...   → a short-lived presigned download URL for one of the user's files
 export async function GET(request) {
+  const blocked = await rejectBots();
+  if (blocked) return blocked;
   const user = await getUser();
   if (!user) return unauthorized();
   const key = new URL(request.url).searchParams.get("key");
@@ -34,6 +37,8 @@ export async function GET(request) {
 
 // multipart/form-data with one `file` field.
 export async function POST(request) {
+  const blocked = await rejectBots();
+  if (blocked) return blocked;
   const user = await getUser();
   if (!user) return unauthorized();
 
@@ -59,6 +64,8 @@ export async function POST(request) {
 }
 
 export async function DELETE(request) {
+  const blocked = await rejectBots();
+  if (blocked) return blocked;
   const user = await getUser();
   if (!user) return unauthorized();
   const key = new URL(request.url).searchParams.get("key");

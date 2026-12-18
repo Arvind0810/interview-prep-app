@@ -1,5 +1,8 @@
 "use server";
 import { getAuth } from "@/lib/auth/server";
+import { isBot } from "@/lib/botGuard";
+
+const BOT_ERROR = "Request blocked. Reload the page and try again.";
 
 const MIN_PASSWORD_LENGTH = 8;
 const field = (formData, name) => String(formData.get(name) || "").trim();
@@ -7,6 +10,7 @@ const field = (formData, name) => String(formData.get(name) || "").trim();
 // On success the form does a full page load (not a client redirect), so CloudSync and the
 // Realtime client start fresh for the new session.
 export async function signUpWithEmail(_prev, formData) {
+  if (await isBot()) return { error: BOT_ERROR };
   const email = field(formData, "email");
   const name = field(formData, "name") || email.split("@")[0];
   const password = String(formData.get("password") || "");
@@ -19,6 +23,7 @@ export async function signUpWithEmail(_prev, formData) {
 }
 
 export async function signInWithEmail(_prev, formData) {
+  if (await isBot()) return { error: BOT_ERROR };
   const { error } = await getAuth().signIn.email({
     email: field(formData, "email"),
     password: String(formData.get("password") || ""),

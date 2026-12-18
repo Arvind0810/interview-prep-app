@@ -1,3 +1,4 @@
+import { rejectBots } from "@/lib/botGuard";
 import { accessCodeRequired, checkAccess, describeError, PROVIDER_LABEL, isConfigured, missingConfigMessage, withModelFallback } from "@/lib/ai/gemini";
 import { interviewerInstruction } from "@/lib/ai/prompts";
 import { parseSession, toContents } from "@/lib/ai/validate";
@@ -16,6 +17,8 @@ export function GET() {
 
 // Streams the interviewer's next turn as plain text.
 export async function POST(request) {
+  const blocked = await rejectBots();
+  if (blocked) return blocked;
   if (!isConfigured()) return json(503, { error: missingConfigMessage() });
   if (!checkAccess(request)) return json(401, { error: "Access code required." });
 
