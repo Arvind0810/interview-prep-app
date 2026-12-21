@@ -44,7 +44,7 @@ npm run start
 | Practice | `/mock` | Timed mock rounds, self-scored on a 4-point rubric |
 | | `/qbank` | 496 questions: Browse (filters, paged) and Flashcards (Leitner spaced repetition) |
 | | `/quiz`, `/leetcode` | Skill tests, coding problems |
-| | `/practice` | Practice Lab: 9 tracks (Go, DSA in Go, PostgreSQL, Redis, JavaScript, TypeScript, MongoDB, Linux & Bash, Docker) of theory, a worked example and challenges you solve locally. Every snippet is run by `npm run practice:verify`. Progress feeds the dashboard |
+| | `/practice` | Practice Lab: 10 tracks (Go, DSA in Go, PostgreSQL, Redis, JavaScript, TypeScript, MongoDB, Linux & Bash, Docker, Kafka with Go) of theory, a worked example and challenges you solve locally. Every snippet is run by `npm run practice:verify`. Progress feeds the dashboard |
 | Learn | `/learn` | Course catalogue: 17 lessons with progress, "continue where you left off" |
 | Companies | `/organizations/*` | Each page starts with a uniform recruiter brief (`CompanyBrief`) |
 | Study Library | `/golang`, `/postgresql`, … | Technology reading pages (collapsed in the sidebar) |
@@ -132,7 +132,7 @@ What the verifier enforces, so authoring goes smoothly:
 - An example and every solution must produce exactly the expected output (trailing spaces and blank lines at the ends are ignored; everything else is compared), or pass its tests.
 - A starter must be valid code (it compiles, parses or runs). For JavaScript, TypeScript and MongoDB it must also **not** already produce the expected output.
 - Output must be deterministic: sort results, use fixed dates and ids, and print compact single lines.
-- Linux & Bash answers run as the user `learner`, offline, in the image built from `scripts/practice-images/linux.Dockerfile`. Docker starters must build (their container may fail); Docker `verify` scripts read `docker image inspect` JSON with jq.
+- Linux & Bash answers run as the user `learner`, offline, in the image built from `scripts/practice-images/linux.Dockerfile`. Docker starters must build (their container may fail); Docker `verify` scripts read `docker image inspect` JSON with jq. Kafka answers are Go programs that sit next to the track's `kit.go` (in `src/data/practice/kafka/kit.js`) and run against a throwaway broker with their own `TOPIC_PREFIX`; Kafka starters only need to compile.
 - SQL, Redis and MongoDB lessons need a `setup`. Redis setup must start with `FLUSHDB` and MongoDB setup with `db.dropDatabase()`, because each lesson's data is reset before every run; SQL setup is loaded into a fresh database. MongoDB setup must not declare variables.
 
 ## Customization

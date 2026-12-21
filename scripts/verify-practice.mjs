@@ -33,6 +33,10 @@
 // built into a labelled throwaway image (starters must build; their container may fail), then either run (`run` args; stdout must equal `expected`) or, for check
 // "verify", its `docker image inspect` JSON (plus SizeMB) is piped to the `verify` bash/jq script. Images are removed.
 //
+// Kafka track (kafka): answers are Go programs using segmentio/kafka-go. Each runs in a temp module with the track's
+// kit.go and a go.mod pinned to its kafka-go version, against one throwaway single-node KRaft broker (apache/kafka)
+// started per run, with its own TOPIC_PREFIX. Starters must compile; examples and solutions must print `expected`.
+//
 // Usage: npm run practice:verify                                 — every track
 //        npm run practice:verify -- src/data/practice/sql/level2.js — just those level files
 // Needs the Go toolchain; for SQL a local PostgreSQL reachable by psql (PG* env vars respected); for Redis, MongoDB, Linux and Docker tracks Docker.
@@ -40,6 +44,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { availableParallelism, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -58,6 +63,7 @@ const TS_TRACKS = new Set(["typescript"]);
 const MONGO_TRACKS = new Set(["mongodb"]);
 const SHELL_TRACKS = new Set(["linux"]);
 const DOCKER_TRACKS = new Set(["docker"]);
+const KAFKA_TRACKS = new Set(["kafka"]);
 const TSC_TIMEOUT_MS = 180_000;
 const TSC_BIN = path.join(ROOT, "node_modules", ".bin", "tsc");
 const TS_TYPE_ROOTS = path.join(ROOT, "node_modules", "@types");
@@ -76,6 +82,7 @@ const CHECKS = {
   mongo: new Set(["output", "verify"]),
   shell: new Set(["output", "verify"]),
   docker: new Set(["output", "verify"]),
+  kafka: new Set(["output", "vet"]),
 };
 const DB_PREFIX = "practice_verify_";
 // Same flags the lessons tell learners to use: ignore ~/.psqlrc, no command tags, stop on error.
@@ -109,6 +116,7 @@ const langOf = (trackId) =>
       : MONGO_TRACKS.has(trackId) ? "mongo"
       : SHELL_TRACKS.has(trackId) ? "shell"
       : DOCKER_TRACKS.has(trackId) ? "docker"
+      : KAFKA_TRACKS.has(trackId) ? "kafka"
         : JS_TRACKS.has(trackId) ? "js"
           : TS_TRACKS.has(trackId) ? "ts"
             : "go";
@@ -647,7 +655,7 @@ function mongoJobs(source, level) {
 
 const LINUX_IMAGE = "practice-linux:1";
 const LINUX_DOCKERFILE = path.join(ROOT, "scripts", "practice-images", "linux.Dockerfile");
-const SHELL_TIMEOUT_MS = 60_000;
+const SHELL_TIMEOUT_MS = 180_000;
 let linuxImageReady = null;
 
 // Built once per run from scripts/practice-images/linux.Dockerfile (the same file learners build), cached by Docker.
@@ -808,6 +816,117 @@ async function removeBuiltImages() {
   await Promise.all([...builtImages].map((tag) => exec("docker", ["rmi", "-f", tag]).catch(() => {})));
 }
 
+// ---------- Kafka (Go) ----------
+
+const KAFKA_IMAGE = "apache/kafka:3.9.1";
+let kafkaServer = null;
+let kafkaStarting = null;
+let kafkaKit = null;
+
+// kit.go and the pinned kafka-go version live with the track, so learners and the verifier use the same files.
+const loadKafkaKit = async () => {
+  kafkaKit ??= import(pathToFileURL(path.join(ROOT, "src/data/practice/kafka/kit.js")).href);
+  return kafkaKit;
+};
+
+const freePort = () =>
+  new Promise((resolve, reject) => {
+    const server = createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+
+// A single-node KRaft broker. Kafka hands clients the *advertised* address to reconnect to, so the host port is chosen
+// first and advertised as-is; a random docker port would send clients to the wrong place.
+async function startKafka() {
+  const port = await freePort();
+  const env = {
+    KAFKA_NODE_ID: "1",
+    KAFKA_PROCESS_ROLES: "broker,controller",
+    KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093",
+    KAFKA_ADVERTISED_LISTENERS: `PLAINTEXT://127.0.0.1:${port}`,
+    KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER",
+    KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT",
+    KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093",
+    KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1",
+    KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1",
+    KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1",
+    KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0",
+    KAFKA_NUM_PARTITIONS: "1",
+  };
+  const args = ["run", "-d", "--rm", "--label", "practice-verify=1", "-p", `127.0.0.1:${port}:9092`];
+  for (const [k, v] of Object.entries(env)) args.push("-e", `${k}=${v}`);
+  const { stdout } = await exec("docker", [...args, KAFKA_IMAGE]);
+  const id = stdout.trim();
+  for (let i = 0; i < 120; i++) {
+    try {
+      await exec("docker", ["exec", id, "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"], { timeout: 20_000 });
+      return { id, broker: `127.0.0.1:${port}` };
+    } catch { /* not ready yet */ }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  await exec("docker", ["stop", "-t", "1", id]).catch(() => {});
+  throw new Error("kafka container did not become ready");
+}
+
+const getKafka = () => {
+  kafkaStarting ??= startKafka().then((server) => (kafkaServer = server));
+  return kafkaStarting;
+};
+
+async function stopKafka() {
+  const server = kafkaServer ?? (await kafkaStarting?.catch(() => null));
+  kafkaServer = null;
+  kafkaStarting = null;
+  if (server) await exec("docker", ["stop", "-t", "1", server.id]).catch(() => {});
+}
+
+// Like goRun, plus kit.go and a go.mod pinned to the track's kafka-go version. Every run gets its own TOPIC_PREFIX,
+// so checks running in parallel (and re-runs) never see each other's topics or consumer groups.
+async function kafkaGoRun(code, check, expected) {
+  const { KIT_GO, KAFKA_GO_VERSION } = await loadKafkaKit();
+  const { broker } = await getKafka();
+  const dir = await mkdtemp(path.join(tmpdir(), "practice-kafka-"));
+  try {
+    await writeFile(path.join(dir, "go.mod"), `${GO_MOD}\nrequire github.com/segmentio/kafka-go ${KAFKA_GO_VERSION}\n`);
+    await writeFile(path.join(dir, "kit.go"), KIT_GO);
+    await writeFile(path.join(dir, "main.go"), code);
+    const env = {
+      ...process.env, GOTOOLCHAIN: "local", GOFLAGS: "-mod=mod",
+      KAFKA_BROKERS: broker, TOPIC_PREFIX: `pv${randomBytes(4).toString("hex")}-`,
+    };
+    const opts = { cwd: dir, timeout: RUN_TIMEOUT_MS, env };
+    await exec("go", ["vet", "./..."], opts);
+    if (check === "vet") return null;
+    const { stdout } = await exec("go", ["run", "."], opts);
+    return normalise(stdout) === normalise(expected) ? null : outputDiff(expected, stdout);
+  } catch (err) {
+    return errorText(err);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+function kafkaJobs(source, level) {
+  return level.lessons.map((lesson) => async () => {
+    const at = `${source} › ${lesson.id}`;
+    const ex = lesson.example;
+    const exampleLabel = `${at} › example`;
+    const checks = [[exampleLabel, retryOnce(exampleLabel, () => kafkaGoRun(ex.code, ex.output != null ? "output" : "vet", ex.output))]];
+    for (const ch of lesson.challenges) {
+      // Starters must compile (like the Go track); solutions run against the broker and must print `expected`.
+      checks.push([`${at} › ${ch.id} › starter`, () => kafkaGoRun(ch.starter, "vet")]);
+      const label = `${at} › ${ch.id} › solution`;
+      checks.push([label, retryOnce(label, () => kafkaGoRun(ch.solution, ch.check ?? "output", ch.expected))]);
+    }
+    return { count: checks.length, failures: await runSequentially(checks) };
+  });
+}
+
 // ---------- runner ----------
 
 async function pool(jobs, size) {
@@ -837,24 +956,27 @@ if (schema.length) {
   process.exit(1);
 }
 
-const jobMakers = { sql: sqlJobs, redis: redisJobs, mongo: mongoJobs, shell: shellJobs, docker: dockerJobs, js: jsJobs, ts: tsJobs, go: goJobs };
+const jobMakers = { sql: sqlJobs, redis: redisJobs, mongo: mongoJobs, shell: shellJobs, docker: dockerJobs, kafka: kafkaJobs, js: jsJobs, ts: tsJobs, go: goJobs };
 const jobs = levels.flatMap(({ source, trackId, level }) => jobMakers[langOf(trackId)](source, level));
 console.log(`Verifying ${jobs.length} lessons…`);
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, async () => {
-    await Promise.all([stopRedis(), stopMongo(), removeBuiltImages()]);
+    await Promise.all([stopRedis(), stopMongo(), stopKafka(), removeBuiltImages()]);
     process.exit(130);
   });
 }
 
 let result;
 try {
-  result = await pool(jobs, Math.max(2, availableParallelism() - 1));
+  // Half the cores by default: several runners (tsc, docker builds, Kafka, Go compiles) are heavy, and one job per core
+  // overloaded a laptop into timeouts once ten tracks ran together. PRACTICE_VERIFY_JOBS overrides it.
+  const jobsWanted = Number(process.env.PRACTICE_VERIFY_JOBS) || Math.max(2, Math.floor(availableParallelism() / 2));
+  result = await pool(jobs, jobsWanted);
 } finally {
-  await Promise.all([stopRedis(), stopMongo(), removeBuiltImages()]);
+  await Promise.all([stopRedis(), stopMongo(), stopKafka(), removeBuiltImages()]);
 }
 const { failures, checked } = result;
 for (const f of failures) console.error(`\n✗ ${f.label}\n${f.error.replace(/^/gm, "    ")}`);
 if (failures.length) process.exit(1);
-if (flakyRetries.length) console.warn(`⚠ ${flakyRetries.length} SQL check(s) passed only on retry (load-sensitive):\n${flakyRetries.map((l) => `    ${l}`).join("\n")}`);
+if (flakyRetries.length) console.warn(`⚠ ${flakyRetries.length} check(s) passed only on retry (load-sensitive):\n${flakyRetries.map((l) => `    ${l}`).join("\n")}`);
 console.log(`✓ All practice code passes its checks (${checked} programs).`);

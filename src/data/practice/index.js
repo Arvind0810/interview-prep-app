@@ -46,8 +46,9 @@ import typescriptTrack from "./typescript/index.js";
 import mongodbTrack from "./mongodb/index.js";
 import linuxTrack from "./linux/index.js";
 import dockerTrack from "./docker/index.js";
+import kafkaTrack from "./kafka/index.js";
 
-export const TRACKS = [goTrack, dsaTrack, sqlTrack, redisTrack, javascriptTrack, typescriptTrack, mongodbTrack, linuxTrack, dockerTrack];
+export const TRACKS = [goTrack, dsaTrack, sqlTrack, redisTrack, javascriptTrack, typescriptTrack, mongodbTrack, linuxTrack, dockerTrack, kafkaTrack];
 
 export const findTrack = (trackId) => TRACKS.find((t) => t.id === trackId);
 
