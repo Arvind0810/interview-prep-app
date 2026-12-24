@@ -108,11 +108,11 @@ export default function IntroPage() {
       <h2>The 60-Second Script (Most Common)</h2>
       <Script label="HR screens, recruiter calls, panel round-robins" target="60s" words={131} />
       <Card>
-        <p>&quot;Hi, I&apos;m Arvind Sharma. I&apos;m a Full-Stack Engineer with around six years of experience, currently working with NeoSOFT on fintech products for 1Finance.</p>
-        <p>My experience spans both frontend and backend development, primarily with Next.js, React, Go, PHP, WordPress, PostgreSQL, and REST APIs. In my current role, I&apos;ve worked across different parts of the platform, including financial calculators, product scoring and ranking, backend APIs, CMS integrations, and admin dashboards.</p>
-        <p>I&apos;ve also contributed to the India HR Conclave platform, working with Go-based microservices and event-driven architecture using Kafka and PostgreSQL.</p>
-        <p>Earlier, I worked extensively with WordPress and WooCommerce, including custom development and payment integrations.</p>
-        <p>Now, I&apos;m looking for a role where I can take greater ownership, contribute to architecture and technical decisions, and work more deeply with Go, Next.js, and scalable backend systems.&quot;</p>
+        <p>Hi, I'm Arvind Sharma. I'm a Full-Stack Engineer with around six years of experience in software development, specializing in backend engineering, frontend development, and scalable application architecture.</p>
+        <p>My experience spans both frontend and backend technologies, primarily with Go, Next.js, React, PHP, WordPress, PostgreSQL, and REST APIs. I've worked on fintech applications involving financial calculators, product scoring and ranking systems, backend microservices, CMS integrations, and admin dashboards.</p>
+        <p>I've also contributed to the India HR Community platform, working with Go-based microservices and event-driven architecture using Kafka and PostgreSQL.</p>
+        <p>Earlier in my career, I worked extensively with WordPress and WooCommerce, including custom development, plugin development, and payment gateway integrations.</p>
+        <p>At this stage, I'm looking for an opportunity where I can take greater ownership of backend development, contribute to architectural and technical decisions, mentor developers, and work more deeply with Go, Next.js, microservices, and scalable distributed systems.</p>
       </Card>
       <p className="text-xs text-slate-500">
         <b>Recruiter variant:</b> drop the architectural detail from the third paragraph entirely.
