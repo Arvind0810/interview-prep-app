@@ -43,7 +43,7 @@
 // It only ever creates and drops databases named practice_verify_* and one redis and one mongo container of its own.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { availableParallelism, tmpdir } from "node:os";
 import path from "node:path";
@@ -60,6 +60,7 @@ const SQL_TRACKS = new Set(["sql"]);
 const REDIS_TRACKS = new Set(["redis"]);
 const JS_TRACKS = new Set(["javascript"]);
 const TS_TRACKS = new Set(["typescript"]);
+const JSX_TRACKS = new Set(["react", "nextjs"]);
 const MONGO_TRACKS = new Set(["mongodb"]);
 const SHELL_TRACKS = new Set(["linux"]);
 const DOCKER_TRACKS = new Set(["docker"]);
@@ -77,6 +78,7 @@ const CHECKS = {
   go: new Set(["output", "test", "vet"]),
   js: new Set(["output", "test"]),
   ts: new Set(["output", "test", "types"]),
+  jsx: new Set(["output", "test"]),
   sql: new Set(["output", "verify"]),
   redis: new Set(["output", "verify"]),
   mongo: new Set(["output", "verify"]),
@@ -119,7 +121,8 @@ const langOf = (trackId) =>
       : KAFKA_TRACKS.has(trackId) ? "kafka"
         : JS_TRACKS.has(trackId) ? "js"
           : TS_TRACKS.has(trackId) ? "ts"
-            : "go";
+            : JSX_TRACKS.has(trackId) ? "jsx"
+              : "go";
 
 function schemaErrors({ source, trackId, level }) {
   const lang = langOf(trackId);
@@ -361,6 +364,80 @@ function tsJobs(source, level) {
       const options = ch.compilerOptions ?? lesson.compilerOptions;
       checks.push([`${at} › ${ch.id} › starter`, () => tsStarterError(ch, options)]);
       checks.push([`${at} › ${ch.id} › solution`, () => tsSolutionError({ "main.ts": ch.solution, "main.test.ts": ch.tests ?? ch.solutionTest }, ch.check ?? "output", ch.expected, options)]);
+    }
+    return { count: checks.length, failures: await runSequentially(checks) };
+  });
+}
+
+// ---------- React / Next.js (JSX) ----------
+
+const JSX_BASE_OPTIONS = {
+  target: "ES2023", module: "NodeNext", moduleResolution: "NodeNext",
+  allowJs: true, jsx: "react-jsx", outDir: "dist", skipLibCheck: true,
+};
+
+async function jsxRun(files, { node = null } = {}) {
+  const dir = await mkdtemp(path.join(tmpdir(), "practice-jsx-"));
+  try {
+    await symlink(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"));
+    await writeFile(path.join(dir, "package.json"), JS_PACKAGE);
+    await writeFile(path.join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: JSX_BASE_OPTIONS, include: ["*.jsx", "*.js"] }));
+    for (const [name, body] of Object.entries(files)) if (body) await writeFile(path.join(dir, name), body);
+    const env = { ...process.env, NODE_OPTIONS: "", NO_COLOR: "1" };
+    const result = {};
+    try {
+      await exec(TSC_BIN, ["-p", "tsconfig.json", "--pretty", "false"], { cwd: dir, timeout: TSC_TIMEOUT_MS, env });
+      result.tsc = { ok: true, text: "" };
+    } catch (err) {
+      const text = `${err.stdout ?? ""}${err.stderr ?? ""}`.trim();
+      const timedOut = killedNote(err);
+      result.tsc = { ok: false, timedOut: Boolean(timedOut), text: timedOut || text || err.message };
+    }
+    if (result.tsc.ok && node) {
+      try {
+        const { stdout, stderr } = await exec("node", node, { cwd: dir, timeout: JS_TIMEOUT_MS, env });
+        result.node = { ok: true, stdout, stderr };
+      } catch (err) {
+        const timedOut = killedNote(err);
+        result.node = { ok: false, timedOut: Boolean(timedOut), stdout: err.stdout ?? "", stderr: timedOut || err.stderr || err.message || String(err) };
+      }
+    }
+    return result;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function jsxSolutionError(files, check, expected) {
+  const nodeArgs = check === "test" ? ["--test", "dist/main.test.js"] : ["dist/main.js"];
+  const run = await jsxRun(files, { node: nodeArgs });
+  if (!run.tsc.ok) return `tsc failed:\n${tsText(run.tsc.text)}`;
+  if (!run.node.ok) return errorText({ stderr: run.node.stderr, stdout: run.node.stdout });
+  if (check === "test" || check === "run") return null;
+  return normalise(run.node.stdout) === normalise(expected) ? null : outputDiff(expected, run.node.stdout);
+}
+
+async function jsxStarterError(ch) {
+  const check = ch.check ?? "output";
+  const files = { "main.jsx": ch.starter, "main.test.js": ch.tests };
+  const nodeArgs = check === "test" ? (ch.tests ? ["--test", "dist/main.test.js"] : null) : ["dist/main.js"];
+  const run = await jsxRun(files, { node: nodeArgs });
+  if (run.tsc.timedOut || run.node?.timedOut) return errorText({ message: run.tsc.timedOut ? run.tsc.text : run.node.stderr });
+  if (!run.tsc.ok) return `starter failed to compile:\n${tsText(run.tsc.text)}`;
+  if (check === "output") {
+    return run.node?.ok && normalise(run.node.stdout) === normalise(ch.expected) ? "starter already prints the expected output" : null;
+  }
+  return ch.tests && run.node?.ok ? "starter already passes its tests" : null;
+}
+
+function jsxJobs(source, level) {
+  return level.lessons.map((lesson) => async () => {
+    const at = `${source} › ${lesson.id}`;
+    const ex = lesson.example;
+    const checks = [[`${at} › example`, () => jsxSolutionError({ "main.jsx": ex.code }, ex.check ?? (ex.output != null ? "output" : "run"), ex.output)]];
+    for (const ch of lesson.challenges) {
+      checks.push([`${at} › ${ch.id} › starter`, () => jsxStarterError(ch)]);
+      checks.push([`${at} › ${ch.id} › solution`, () => jsxSolutionError({ "main.jsx": ch.solution, "main.test.js": ch.tests ?? ch.solutionTest }, ch.check ?? "output", ch.expected)]);
     }
     return { count: checks.length, failures: await runSequentially(checks) };
   });
@@ -956,7 +1033,7 @@ if (schema.length) {
   process.exit(1);
 }
 
-const jobMakers = { sql: sqlJobs, redis: redisJobs, mongo: mongoJobs, shell: shellJobs, docker: dockerJobs, kafka: kafkaJobs, js: jsJobs, ts: tsJobs, go: goJobs };
+const jobMakers = { sql: sqlJobs, redis: redisJobs, mongo: mongoJobs, shell: shellJobs, docker: dockerJobs, kafka: kafkaJobs, js: jsJobs, ts: tsJobs, jsx: jsxJobs, go: goJobs };
 const jobs = levels.flatMap(({ source, trackId, level }) => jobMakers[langOf(trackId)](source, level));
 console.log(`Verifying ${jobs.length} lessons…`);
 for (const signal of ["SIGINT", "SIGTERM"]) {

@@ -4,7 +4,7 @@ import { Check, Copy } from "lucide-react";
 
 const COPIED_MS = 1500;
 // "main.go", "go.mod", "main.go — starter" render as code; prose captions render as text.
-const FILENAME = /^[\w./-]+\.(go|mod|sum)\b|^(expected )?output$/;
+const FILENAME = /^[\w./-]+\.(go|mod|sum|js|jsx|ts|tsx|sql|sh)\b|^(expected )?output$/;
 
 function CopyButton({ code, className }) {
   const [copied, setCopied] = useState(false);
